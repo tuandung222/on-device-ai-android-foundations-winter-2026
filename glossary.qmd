@@ -1,0 +1,40 @@
+---
+title: "Từ điển thuật ngữ (Glossary)"
+subtitle: "33 khái niệm cốt lõi về triển khai Smol Models & SLMs trên Android"
+---
+
+| Thuật ngữ | Định nghĩa ngắn gọn | Module |
+| --- | --- | :---: |
+| **Arithmetic Intensity ($I$)** | Tỷ số `FLOPs / Bytes moved`; quyết định kernel là memory-bound hay compute-bound trên Roofline. | 01 |
+| **Ridge Point** | Điểm gãy $P_{\text{peak}} / \text{BW}_{\text{peak}}$ phân tách hai mái nhà của mô hình Roofline. | 01 |
+| **Unified LPDDR** | Bộ nhớ DRAM dùng chung giữa CPU, GPU và NPU trên SoC di động (LPDDR4X/5/5X). | 01 |
+| **Thermal Throttling** | Cơ chế OS hạ xung SoC khi công suất vượt ngân sách nhiệt bền vững (~2.5–5 W). | 01, 07 |
+| **Effective BPW** | Số bit thực tế lưu một trọng số sau khi cộng overhead scale (ví dụ INT4 `g=64` FP16 scale = `4.25` bpw). | 01, 03 |
+| **Graph Fusion** | Gộp các op liên tiếp (như `Conv + BatchNorm` hoặc `RMSNorm`) để loại bỏ đọc/ghi trung gian. | 02 |
+| **Partition Fragmentation** | Tình trạng một vài op không hỗ trợ cắt đồ thị NPU thành nhiều mảnh NPU ↔ CPU gây overhead đồng bộ. | 02 |
+| **FlatBuffers** | Định dạng serialization không cần parse heap (`.tflite`, `.pte`), rất hợp `mmap()` zero-copy. | 02 |
+| **`mmap()` Zero-Copy** | Ánh xạ trực tiếp file weights trên đĩa vào không gian địa chỉ ảo thành clean file-backed pages. | 02, 06 |
+| **Affine Quantization** | Ánh xạ tuyến tính giữa float và int thông qua `scale` ($S$) và `zero_point` ($Z$). | 03 |
+| **Integer-only GEMM** | Nhân ma trận `INT8 × INT8` cộng dồn bằng `INT32` accumulator rồi requantize fixed-point. | 03 |
+| **Group-wise INT4** | Lượng tử hóa 4-bit với mỗi nhóm `32/64/128` phần tử dùng chung một scale FP16 riêng. | 03 |
+| **SmoothQuant** | Phép scale tương đương toán học chuyển độ khó của activation outlier sang trọng số cho `W8A8`. | 03 |
+| **AWQ / GPTQ / SpinQuant** | Các thuật toán PTQ nâng cao: bảo vệ kênh salient (AWQ), bù sai số Hessian (GPTQ), quay trực giao (SpinQuant). | 03 |
+| **QDQ (Quantize-Dequantize)** | Biểu diễn node lượng tử hóa chuẩn trong ONNX IR (`QuantFormat.QDQ`) để backend tự fuse. | 03 |
+| **QAT** | Quantization-Aware Training: giả lập nhiễu lượng tử hóa khi fine-tune để cứu model nhỏ ở bit thấp. | 03 |
+| **NNAPI (Deprecated)** | API mạng neural cũ trên Android, chính thức bị ngừng khuyến nghị từ Android 15 (API 35). | 04 |
+| **LiteRT / LiteRT-LM** | Thế hệ tiếp nối của TFLite & MediaPipe LLM trên Android (`CompiledModel`, `.litertlm`, LLGuidance). | 04 |
+| **ExecuTorch 1.0** | Runtime edge chính thức của PyTorch (`.pte`), hỗ trợ XNNPACK+KleidiAI và Qualcomm QNN. | 04 |
+| **KleidiAI** | Bộ micro-kernel Arm tối ưu cho NEON / `i8mm` / SME2 dùng trong ExecuTorch và `llama.cpp`. | 04 |
+| **TTFT / TPOT** | Time To First Token (độ trễ pha Prefill) và Time Per Output Token (độ trễ pha Decode). | 05 |
+| **GQA / MQA** | Grouped-Query / Multi-Query Attention: chia sẻ ít đầu K/V hơn đầu Q để cắt mạnh KV-cache. | 05 |
+| **Sliding-Window KV** | Giữ KV-cache ở cửa sổ gần nhất $W$ cho các local layers (ví dụ `W=512` trên Gemma-3-1B). | 05 |
+| **Constrained Decoding** | Che mặt nạ token lúc sampling (như LLGuidance) để ép output luôn khớp schema JSON. | 05 |
+| **Speculative Decoding** | Dự đoán nháp nhiều token rồi verify song song để đẩy thao tác decode sang phải trên Roofline. | 01, 05 |
+| **`DirectByteBuffer` JNI** | Bộ đệm ngoài JVM heap cho phép C++ đọc/ghi qua `GetDirectBufferAddress` không cần copy. | 06 |
+| **`lmkd`** | Low Memory Killer Daemon: tiến trình hệ điều hành kill app khi RAM tổng chịu áp lực lớn. | 06 |
+| **16 KB Page Size** | Chuẩn căn chỉnh ELF/bộ nhớ bắt buộc của Google Play cho app Android 15+ (NDK r27+, `-Wl,-z,max-page-size=16384`). | 02, 06 |
+| **Play AI Packs (PODAI)** | Hạ tầng Google Play Asset Delivery phân phối model ML (tối đa `1.5 GB`/pack, device targeting theo SoC/RAM). | 06 |
+| **Silent Quantization Drift** | Hiện tượng cosine similarity vẫn rất cao nhưng sai số nhỏ làm đảo dấu top-1 (`\lvert z_1 - z_2 \rvert` nhỏ). | 07 |
+| **Android Emulator (16 KB AVD)** | Máy ảo Android cục bộ chạy `arm64-v8a` (Apple Silicon) hoặc `x86_64` (KVM/WHPX) để test UI, JNI, `16 KB` & `thermalservice`. | 09 |
+| **Android Device Streaming** | Tính năng của Android Studio / Firebase Spark kết nối ADB over SSL tới máy Pixel/Samsung/OEM thật miễn phí theo quota. | 09 |
+| **Qualcomm AI Hub** | Nền tảng cloud (`qai_hub` Python SDK) biên dịch & profile hiệu năng Hexagon NPU/GPU/CPU trên máy Snapdragon thật. | 09 |

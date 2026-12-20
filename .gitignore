@@ -1,0 +1,34 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+dist/
+build/
+*.egg-info/
+
+# Testing & linting caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Quarto build outputs
+_site/
+.quarto/
+*_cache/
+*_files/
+
+# Pipeline runtime artifacts & exported models
+artifacts/
+*.onnx
+*.onnx.data
+*.tflite
+*.pte
+*.gguf
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/

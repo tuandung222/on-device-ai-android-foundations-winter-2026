@@ -1,0 +1,248 @@
+---
+title: "Module 09 — Quy trình Dev A–Z & Simulator / Cloud Device (0 Đồng Mua Máy)"
+subtitle: "Cài đặt workstation, 4 vòng lặp dev từ Python → NDK CLI → AVD 16 KB → Android Device Streaming & Qualcomm AI Hub"
+---
+
+> **Trình độ** thực hành cho developer · **Thời lượng** ~2.5 giờ (setup + chạy thử) · **Kiến thức tiên quyết** Module 01, 04, 06–07 · **Môi trường** macOS Apple Silicon hoặc Linux/Windows x86_64 (KHÔNG bắt buộc mua điện thoại Android!)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Thiết lập trọn bộ môi trường dev On-Device AI trên máy cá nhân (**Android Studio + NDK r27+ + CMake 3.22.1 + AVD 16 KB Page Size**) chạy mượt nhờ tăng tốc phần cứng (`Hypervisor.framework` / `KVM` / `WHPX` và `Host GPU / MoltenVK`).
+- Làm chủ **4 vòng lặp phát triển từ nhanh nhất đến thật nhất** — sửa model/quantization trong 5 giây bằng Python, build & test C++ JNI trong 30 giây bằng NDK CLI + `adb`, giả lập `lmkd`/thermal ngay trên Emulator, và chỉ gọi điện thoại thật qua **free cloud quota** khi đo tốc độ NPU/điện năng.
+- Nắm chính xác **5 nền tảng 0 đồng** (Host CPU CI, **Android Emulator 16 KB**, **Android Device Streaming** của Google/Firebase Spark, **Qualcomm AI Hub**, và **Firebase Test Lab Spark** — `10 virtual + 5 physical runs/ngày`).
+- Tự viết bộ kiểm tra tự động `readelf -l` xác nhận file `.so` đạt chuẩn **16 KB page alignment (`0x4000`)** trước khi upload lên Google Play.
+:::
+
+## 1. Đặt vấn đề: Bạn có bắt buộc phải mua cả tủ điện thoại Android để dev không?
+
+**Không.** Các đội On-Device ML chuyên nghiệp ở Big Tech hiếm khi chờ điện thoại vật lý mới bắt đầu code. Sai lầm của người mới là:
+1. Mua vội một máy Android rẻ để test ngay từ ngày 1, trong khi **~80% lỗi** (export graph sai, quantization drift, lỗi JSON schema, use-after-free trong JNI, sai căn chỉnh `16 KB` ELF, quên xử lý `onTrimMemory`) đều bắt được **miễn phí ngay trên laptop + Emulator + cloud free tier**.
+2. Ngược lại, một sai lầm khác cũng nguy hiểm không kém: **tin vào con số `ms` hoặc `tokens/s` đo trên Android Emulator**! Emulator không có Hexagon/APU NPU thật, không có tường băng thông LPDDR di động và không bị thermal throttling 3–5 W như điện thoại bỏ túi.
+
+Chìa khóa là chia quy trình phát triển thành **4 tầng chi phí thấp, vòng phản hồi ngắn**.
+
+## 2. Bản chất kỹ thuật: 4 Vòng Lặp Dev Chuẩn (0 Đồng Mua Phần Cứng)
+
+```{mermaid}
+flowchart LR
+    L1["Tầng 1 · ~5 giây ($0)<br/>Host CPU / Python CI<br/>Export, Quant, Parity, Gate"] --> L2["Tầng 2 · ~30 giây ($0)<br/>NDK Cross-Compile CLI<br/>CMake 16 KB + readelf -l"]
+    L2 --> L3["Tầng 3 · ~2 phút ($0)<br/>Android Emulator (AVD 16 KB)<br/>JNI, UI, onTrimMemory, Thermal sim"]
+    L3 --> L4["Tầng 4 · Free Cloud Quota ($0)<br/>Device Streaming (Pixel/Samsung)<br/>Qualcomm AI Hub (Hexagon NPU)<br/>Firebase Test Lab (5 phys/day)"]
+```
+
+### 2.1 Cài đặt Workstation chuẩn từng bước
+
+1. **Cài Android Studio** phiên bản mới nhất, mở **Tools → SDK Manager**:
+   - Tab **SDK Platforms** (tick *Show Package Details*): chọn **Android 15 (API 35)** trở lên và tải **System Image** tương ứng với CPU máy bạn:
+     - **macOS Apple Silicon (M1/M2/M3/M4):** `Google Play / Google APIs 16 KB Page Size ARM 64 v8a System Image` (chạy native qua `Hypervisor.framework`, cực nhanh và đúng kiến trúc `arm64-v8a`!).
+     - **Linux / Windows (x86_64):** `Google Play / Google APIs 16 KB Page Size x86_64 System Image` (tăng tốc qua `KVM` / `WHPX`).
+   - Tab **SDK Tools**: tick **NDK (Side by side) r27+** (ví dụ `27.2.12479018`), **CMake `3.22.1`**, và **Android SDK Command-line Tools**.
+2. **Khai báo biến môi trường** (thêm vào `~/.zshrc` hoặc `~/.bashrc`):
+
+```bash
+export ANDROID_HOME="$HOME/Library/Android/sdk"           # Linux: $HOME/Android/Sdk
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr A-Z a-z)-x86_64/bin:$PATH"
+```
+
+*(Lưu ý: trên macOS Apple Silicon, NDK r27 vẫn đặt toolchain LLVM trong thư mục `darwin-x86_64` — chạy native/Rosetta bình thường; kiểm tra nhanh bằng `ls "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"`.)*
+
+3. **Tạo AVD 16 KB Page Size mô phỏng máy tầm trung:**
+   - Mở **Device Manager → Create Virtual Device** → chọn **Pixel 8** hoặc **Pixel 9**.
+   - Tab **Other Images** → chọn đúng image **16 KB Page Size** vừa tải.
+   - Bấm **Show Advanced Settings**:
+     - **Graphics:** chọn **`Host`** (trên macOS kích hoạt **MoltenVK** để tăng tốc Vulkan qua GPU Apple Silicon).
+     - **RAM:** đặt `4096 MB` (nếu muốn mô phỏng áp lực RAM máy phổ thông) hoặc `6144 MB`.
+
+### 2.2 Vòng lặp dev C++ NDK siêu tốc (không cần chờ Gradle UI!)
+
+Khi tối ưu kernel C++ / `jni_bridge.cpp` / `llama.cpp` / `ORT C API`, đừng bấm nút Build trong Android Studio mỗi lần sửa 2 dòng code. Hãy cross-compile trực tiếp bằng CMake và đẩy vào `/data/local/tmp/` bằng `adb`:
+
+```bash
+# 1. Cross-compile thư viện/binary bằng NDK r27 + cờ 16 KB alignment
+cmake -B build-android -S android/app/src/main/cpp \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-26 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
+cmake --build build-android -j
+
+# 2. Kiểm tra căn chỉnh ELF 16 KB (bắt buộc thấy 0x4000 = 16384 cho mọi đoạn LOAD!)
+llvm-readelf -l build-android/libedge_ai_jni.so | grep -E "Type|LOAD"
+
+# 3. Đẩy model/binary lên Emulator (hoặc Device Streaming) và chạy trực tiếp
+adb push build-android/libedge_ai_jni.so /data/local/tmp/
+```
+
+### 2.3 Giả lập áp lực `lmkd` và Thermal Throttling ngay trên Emulator
+
+Dù Emulator không có cảm biến nhiệt thật, Android cung cấp sẵn lệnh shell chính thức để kiểm tra `ThermalMemoryGuard.kt` và `onTrimMemory()` có phản ứng đúng như thiết kế hay không:
+
+```bash
+# Giả lập máy sắp hết RAM (kích hoạt ComponentCallbacks2.onTrimMemory)
+adb shell am send-trim-memory dev.tuandung222.edgeai RUNNING_CRITICAL
+
+# Giả lập quá nhiệt mức SEVERE (status=3) để test giảm thread / cloud fallback
+adb shell cmd thermalservice override-status 3
+adb shell dumpsys thermalservice
+
+# BẮT BUỘC trả lại trạng thái nhiệt mặc định sau khi test xong!
+adb shell cmd thermalservice reset
+
+# Kiểm tra Native Heap / mmap / Total PSS trước & sau khi load/unload model
+adb shell dumpsys meminfo dev.tuandung222.edgeai
+```
+
+## 3. So sánh 5 nền tảng Simulator & Cloud Device Farm (0 đồng)
+
+| Nền tảng | Chi phí | NPU thật? | Test `16 KB` & JNI? | Số đo `ms`/`tok-s` tin được? | Phù hợp nhất cho việc gì? |
+| --- | --- | :---: | :---: | :---: | --- |
+| **Host CPU / Python CI** | `$0` | Không | Không | Không (chỉ regression) | Vòng lặp ~5s: export, quantize, parity, Release Gate |
+| **Android Emulator (AVD 16 KB)** | `$0` | Không | **Có** | Không (chỉ chức năng) | Kotlin/Compose UI, JNI/C++, `16 KB`, `onTrimMemory`, `thermalservice` |
+| **Android Device Streaming** (Firebase Spark) | `$0` (quota/tháng) | **Có** | **Có** | **Có** | Debug trực tiếp trên Pixel, Samsung, Xiaomi, OPPO thật qua ADB over SSL |
+| **Qualcomm AI Hub** (`qai_hub`) | `$0` (dev tier) | **Có** (Hexagon) | Không (model-only) | **Có** (layer breakdown) | Compile & profile tốc độ NPU/GPU/CPU trên Snapdragon cloud thật |
+| **Firebase Test Lab** (Spark Plan) | `$0` (`10` ảo + `5` thật/ngày) | **Có** (máy thật) | **Có** | **Có** | Chạy tự động Espresso / Instrumentation / Robo CI (reset `00:00 PST`) |
+
+### 3.1 Cách dùng Android Device Streaming (trong Android Studio)
+
+1. Mở **Android Studio → Device Manager → tab Device Streaming**.
+2. Đăng nhập Google account liên kết một dự án Firebase **Spark Plan (miễn phí)**.
+3. Chọn thiết bị thật từ Google / Partner Labs (ví dụ **Google Pixel 9**, **Samsung Galaxy**, OnePlus, Xiaomi, OPPO, vivo).
+4. Thiết bị kết nối thẳng qua **ADB over SSL** — bạn deploy APK, xem Logcat, chạy `adb shell dumpsys meminfo` và rút trace Perfetto **hệt như cắm cáp USB**.
+5. Khi ngắt kết nối, thiết bị được **tự động wipe và factory reset** để bảo mật dữ liệu.
+
+### 3.2 Cách dùng Qualcomm AI Hub (`qai_hub`) từ Python (profile NPU thật!)
+
+*(Đoạn code dưới đây là ví dụ tham khảo — **không** chạy trong CI vì yêu cầu tài khoản Qualcomm ID và API token riêng.)*
+
+```python
+# Cài đặt: pip install qai-hub && qai-hub configure --api_token <YOUR_TOKEN>
+# Xem danh sách máy: qai-hub list-devices
+import qai_hub as hub
+
+device = hub.Device("Samsung Galaxy S24")
+compile_job = hub.submit_compile_job(
+    model="mobile_conv_fp32.onnx",
+    device=device,
+    input_specs={"input": (1, 3, 32, 32)},
+)
+target_model = compile_job.get_target_model()
+
+profile_job = hub.submit_profile_job(model=target_model, device=device)
+profile = profile_job.download_profile()
+print(profile["execution_summary"])  # Thời gian thật trên Hexagon NPU / Adreno GPU / CPU
+```
+
+## 4. Thực hành chạy thật: Bộ chọn môi trường & Parser kiểm tra ELF 16 KB
+
+```{python}
+from edge_android.dev_workflow import (
+    SIMULATOR_AND_FARM_CATALOG,
+    build_adb_stress_commands,
+    build_ndk_cmake_command,
+    recommend_dev_environment,
+)
+
+print("Zero-cost Android Dev & Test Environments:")
+for entry in SIMULATOR_AND_FARM_CATALOG:
+    print(
+        f"  - {entry['name']:<42} | cost={entry['cost']:<34} "
+        f"| real_npu={str(entry['real_npu']):<5} | 16kb={entry['tests_16kb_page']}"
+    )
+
+print("\nRecommended environment by engineering task (macOS Apple Silicon, no phone):")
+for goal in (
+    "quant_parity",
+    "jni_and_16kb",
+    "ui_and_thermal_sim",
+    "npu_latency_profile",
+    "real_device_adb_debug",
+    "ci_instrumentation",
+):
+    rec = recommend_dev_environment(goal, host_os="macos_arm64", has_physical_phone=False)
+    print(f"  {goal:<23} -> {rec['primary']}")
+
+print("\nCross-compile CMake command:")
+print(" ", build_ndk_cmake_command(abi="arm64-v8a", api_level=26, page_size=16384))
+
+print("\nADB stress-test commands:")
+for k, cmd in build_adb_stress_commands("dev.tuandung222.edgeai").items():
+    print(f"  {k:<21}: {cmd}")
+```
+
+### Kiểm tra tự động file `.so` có đạt chuẩn 16 KB (`0x4000`) hay bị từ chối (`0x1000`)
+
+```{python}
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.dev_workflow import (
+    SIMULATOR_AND_FARM_CATALOG,
+    check_elf_load_alignment_text,
+)
+
+sample_4kb = """
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000 0x01a4c0 0x01a4c0 R E 0x1000
+  LOAD           0x000000000001b000 0x000000000001c000 0x000000000001c000 0x000840 0x001020 RW  0x1000
+"""
+
+sample_16kb = """
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000 0x01a4c0 0x01a4c0 R E 0x4000
+  LOAD           0x000000000001c000 0x0000000000020000 0x0000000000020000 0x000840 0x001020 RW  0x4000
+"""
+
+print("Legacy NDK (< r27) .so:", check_elf_load_alignment_text(sample_4kb))
+print("NDK r27+ 16 KB .so    :", check_elf_load_alignment_text(sample_16kb))
+
+# Capability heatmap across all 5 zero-cost environments
+caps = ["tests_ui_lifecycle", "tests_jni_ndk", "tests_16kb_page", "real_npu", "real_latency_valid"]
+cap_labels = ["UI & Lifecycle", "JNI / NDK", "16 KB Page", "Real NPU", "Valid ms/tok-s"]
+env_labels = ["Host CI", "AVD 16 KB", "Device Stream", "QAI Hub", "Test Lab Spark"]
+mat = np.array([[1 if e[c] else 0 for c in caps] for e in SIMULATOR_AND_FARM_CATALOG], dtype=float)
+
+fig, ax = plt.subplots(figsize=(7.6, 3.6))
+ax.imshow(mat, cmap="YlGn", vmin=0, vmax=1.2, aspect="auto")
+ax.set_xticks(range(len(cap_labels)))
+ax.set_xticklabels(cap_labels, fontsize=9)
+ax.set_yticks(range(len(env_labels)))
+ax.set_yticklabels(env_labels, fontsize=9)
+for i in range(mat.shape[0]):
+    for j in range(mat.shape[1]):
+        ax.text(j, i, "YES" if mat[i, j] > 0.5 else "NO", ha="center", va="center", fontsize=8.5, fontweight="bold")
+ax.set_title("Phạm vi kiểm thử thực tế của 5 môi trường 0 đồng (Không mua điện thoại)")
+fig.tight_layout()
+plt.show()
+```
+
+::: {.callout-warning}
+## 4 bẫy kinh điển khi dev bằng Android Emulator
+1. **Đừng công bố tốc độ `ms` / `tok/s` từ Emulator:** Emulator dùng CPU/GPU của Mac/PC (băng thông RAM cao gấp nhiều lần điện thoại) và không có NPU thật.
+2. **Bẫy `abiFilters` trên Windows/Linux `x86_64`:** File `android/app/build.gradle.kts` của repo cố định `arm64-v8a` cho bản **release**. Nếu bạn chạy Emulator `x86_64` trên máy Intel/AMD, tạm thời thêm `"x86_64"` chỉ ở `buildTypes.debug` — **đừng quên bỏ ra ở release**.
+3. **Quên `thermalservice reset`:** Sau khi chạy `override-status 3`, máy ảo sẽ kẹt mãi ở trạng thái `SEVERE` cho tới khi bạn gọi `adb shell cmd thermalservice reset`.
+4. **Dùng lại snapshot cũ sau khi đổi image 16 KB:** Luôn thực hiện **Cold Boot Now** trong Device Manager lần đầu để kernel 16 KB khởi tạo sạch.
+:::
+
+## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
+
+1. **Thiết kế quy trình tuần:** Bạn dùng laptop Windows `x86_64` và không có điện thoại Android. Sắp xếp thứ tự dùng 4 công cụ miễn phí để đưa `SmolLM2-360M` từ notebook lên APK bản test cuối tuần.
+2. **Debug ELF:** Kết quả `llvm-readelf -l libfoo.so` có 2 dòng `LOAD`: dòng 1 kết thúc bằng `0x4000`, dòng 2 kết thúc bằng `0x1000`. Thư viện này có pass kiểm duyệt 16 KB của Google Play không?
+3. **Giới hạn Test Lab:** Nếu chạy CI Espresso tests trên **Firebase Test Lab (Spark Plan)**, tối đa bạn chạy được bao nhiêu lượt máy thật mỗi ngày và quota reset lúc mấy giờ?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. (a) **Host CPU / Python CI**: export, quantize INT4/INT8, chạy `pytest` & Release Gate; (b) **AVD 16 KB (`x86_64` debug ABI)**: tích hợp Kotlin/JNI, test `onTrimMemory`, `thermalservice`, streaming UTF-8 tiếng Việt; (c) **Qualcomm AI Hub**: compile & profile độ trễ NPU/GPU trên Snapdragon thật; (d) **Android Device Streaming (Firebase Spark)**: kết nối ADB over SSL trên Pixel/Samsung thật để kiểm tra release build `arm64-v8a` 16 KB và kéo Perfetto trace cuối cùng.
+2. **KHÔNG pass!** `min_align = min(16384, 4096) = 4096 < 16384` ⇒ **mọi** `LOAD` segment đều phải căn chỉnh tối thiểu `0x4000` (`16384`).
+3. Tối đa **`5` physical device runs/ngày** (cộng thêm **`10` virtual device runs/ngày**, tổng **`15` runs/ngày**), reset lúc **00:00 PST**.
+</details>
+
+## 6. Tài liệu tham khảo
+
+- Android Developers — *Test your app on 16 KB devices (Android Emulator 16 KB System Images)* & *Configure hardware acceleration for the Android Emulator*.
+- Android Developers — *Android Device Streaming powered by Firebase (ADB over SSL, Spark no-cost tier)*.
+- Qualcomm AI Hub Documentation — *On-Device Compilation, Profiling & Inference (`qai_hub` Python SDK)*.
+- Firebase Documentation — *Firebase Test Lab Quotas & Spark Plan Daily Limits*.

@@ -1,0 +1,73 @@
+---
+title: "Slide 01 — Mobile Silicon, Roofline & Graph Lowering"
+subtitle: "Module 01 & 02 · On-Device AI trên Android"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    toc: false
+---
+
+## Tại sao FLOPs trên giấy đánh lừa bạn?
+
+- Điện thoại chia sẻ **Unified LPDDR4X/5/5X** (`25.6–68.0 GB/s` lý thuyết).
+- Không có quạt: công suất bền vững chỉ **`2.5–5.0 W`**.
+- **Hệ quả:** Model nhỏ chạy chậm nếu đọc/ghi bộ nhớ kém!
+
+::: {.notes}
+Nhấn mạnh khác biệt cơ bản với GPU H100 (HBM ~3 TB/s). Mọi quyết định model/quantization bắt đầu từ băng thông RAM và nhiệt độ.
+:::
+
+## Mô hình Roofline: Decode vs Prefill
+
+$$
+\text{TPS}_{\max} \approx \frac{\text{BW}_{\text{eff}}}{\text{Bytes}_{\text{weights}} + \text{Bytes}_{\text{KV-cache}}}
+$$
+
+- **Decode (`M=1`, INT4 `g=64`):** $I \approx 3.72\text{–}3.75$ FLOPs/byte → **100% memory-bound**.
+- **Prefill (`S=512`):** $I \approx 250.6\text{–}668.7$ FLOPs/byte → **compute-bound**.
+
+::: {.notes}
+Chỉ ra rằng INT4 giúp tăng tốc decode gần tuyến tính vì cắt số byte đi qua bus LPDDR, không phải vì phép tính rẻ hơn.
+:::
+
+## Effective BPW & Bẫy Vocab Lớn
+
+- `INT4 g=32` (scale FP16): **`4.500 bpw`** (+12.5% so với 4-bit thuần).
+- `INT4 g=64` (scale FP16): **`4.250 bpw`** (+6.25%).
+- `Gemma-3-1B` (`vocab=262,144`): riêng tied embedding chiếm **`30.2%`** tổng tham số!
+
+::: {.notes}
+Vocab lớn giảm số token tiếng Việt nhưng làm phình trọng số embedding và matmul lm_head ở mỗi bước decode.
+:::
+
+## Graph Fusion trên ONNX Runtime
+
+- **`DISABLE_ALL`:** `12` nodes (`59.62 KB`).
+- **`ENABLE_BASIC`:** `9` nodes (`58.24 KB`, xóa sạch 3 node `BatchNormalization`).
+- **`ENABLE_ALL`:** `8` nodes (`58.57 KB`, `max_abs_diff = 1.79e-07`).
+
+::: {.notes}
+Nhắc học viên: không đóng gói model ENABLE_ALL build trên laptop x86/Apple Silicon để ship thẳng lên Android arm64 (do NchwcTransformer).
+:::
+
+## Cái bẫy NPU ↔ CPU Fallback Ping-Pong
+
+- 0 fallback → `1` partition (`0.00 ms` overhead).
+- 3 fallback rải rác → `7` partitions / `6` transitions (`0.97 ms`).
+- 12 fallback xen kẽ → `24` partitions / `23` transitions (**`3.72 ms`**).
+
+::: {.notes}
+Nếu bắt buộc fallback CPU, hãy gom cụm liên tiếp để giảm số biên chuyển tiếp DMA/sync.
+:::
+
+## Binary Formats & `mmap()` Zero-Copy
+
+- **`.tflite` / `.litertlm` / `.pte` (FlatBuffers)** & **`.gguf`**: rất hợp `mmap()`.
+- Clean file-backed pages giúp OS reclaim khi thiếu RAM thay vì bị `lmkd` kill.
+- Lưu ý **16 KB Page Size** (Android 15+): một section `100,000 B` tốn đuôi trang `12.81%` vs `2.34%` ở `4 KB`.
+
+::: {.notes}
+Mở đầu chuyển sang Module 03: làm sao nén weights xuống INT8/INT4 mà không phá nát chất lượng.
+:::

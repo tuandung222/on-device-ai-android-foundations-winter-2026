@@ -1,0 +1,186 @@
+---
+title: "Module 08 — Capstone: End-to-End Android Deployment Bundle"
+subtitle: "Từ FP32 → Graph Opt → Quantize → Release Gate → Feasibility Matrix → Bundle Manifest SHA-256 & 20-Point Checklist"
+---
+
+> **Trình độ** tổng hợp · **Thời lượng** ~3.0 giờ (tổng hợp + tự audit) · **Kiến thức tiên quyết** Module 01–07 · **Môi trường** CPU (Python 3.12, `uv`, GitHub Actions)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Kết nối trọn bộ 7 module trước thành **một pipeline reproducible duy nhất**: [`src/edge_android/capstone.py`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/src/edge_android/capstone.py).
+- Sinh **Android Deployment Bundle** hoàn chỉnh gồm artifact đã tối ưu/lượng tử hóa, **manifest Pydantic v2** có kiểm chứng regex `SHA-256`, `page_size_bytes = 16384`, `supported_abis = ["arm64-v8a"]`, `thermal_policy`, và ghi file atomic (`fsync` + `os.replace`).
+- Tự động xuất báo cáo Markdown/Quarto (`reports/latest-release-gate.qmd`) trên GitHub Actions mỗi lần push hoặc theo lịch cron.
+- Áp dụng **20-Point Production Readiness Checklist** trước khi bấm nút rollout lên Google Play.
+:::
+
+## 1. Đặt vấn đề: Khi nghiên cứu dừng lại ở "notebook chạy được" là chưa đủ
+
+Để một mô hình thực sự sống khỏe trên hàng trăm nghìn điện thoại Android, đầu ra của đội AI Research Engineer không phải là một file `.pt` hay link Google Drive gửi qua chat. Đầu ra chuẩn là một **Release Bundle có thể kiểm chứng tự động (verifiable, atomic, CI-gated)**:
+
+- Có chữ ký băm **SHA-256** khớp với mã `ModelDeliveryManager.kt` phía Android.
+- Đã qua cổng kiểm tra chất lượng (**Cosine, KL, Top-1**) lẫn độ trễ (**Cold vs Warm p95**).
+- Đã đối chiếu ngân sách RAM **`lmkd`** trên đủ 3 phân khúc máy (`Low 4 GiB`, `Mid 6 GiB`, `Flagship 12 GiB`).
+- Đã audit tự động cấu hình **`android/`** (16 KB page size, NDK r27+, zero `NnApiDelegate`, Play AI Pack, `DirectByteBuffer`, `onTrimMemory`).
+
+## 2. Bản chất kỹ thuật: Kiến trúc Pipeline Capstone End-to-End
+
+```{mermaid}
+flowchart LR
+    EXP["1. Export FP32<br/>(mobile_conv + smol_mlp)"] --> OPT["2. ORT Graph Opt<br/>(DISABLE/BASIC/ALL parity)"]
+    OPT --> Q["3. Quantization<br/>(Static INT8 QDQ + Dyn UINT8)"]
+    Q --> GATE["4. Release Gate<br/>(Cosine/KL/Top-1/Size/p95)"]
+    GATE --> FEAS["5. 3-Tier RAM Matrix<br/>+ android/ Compliance Audit"]
+    FEAS --> MAN["6. Atomic Manifest<br/>(SHA-256 + thermal_policy)"]
+    MAN --> CI["7. CI Report & Pages<br/>(reports/latest-release-gate.qmd)"]
+```
+
+### Schema hợp đồng giữa ML team và Android team (`BundleManifest`)
+
+- `schema_version`: `"1.0.0"` (quản lý phiên bản khi thay đổi trường dữ liệu).
+- `page_size_bytes`: `Literal[16384]` (bắt buộc đúng chuẩn Android 15+).
+- `supported_abis`: `["arm64-v8a"]`.
+- `min_sdk` / `target_sdk`: `26` / `35`.
+- `delivery_mode`: `"play_ai_pack_on_demand"`.
+- `artifacts[]`: `name`, `filename`, `sha256` (`^[0-9a-f]{64}$`), `size_bytes`, `quantization`, `gate_passed`.
+- `thermal_policy`: bảng cấu hình `max_threads`, `max_new_tokens`, `route` theo từng mức `THERMAL_STATUS_*` để app Android áp dụng trực tiếp mà không hard-code số liệu.
+
+## 3. Thực hành chạy thật: Kích hoạt toàn bộ Capstone Pipeline
+
+```{python}
+import json
+import tempfile
+from pathlib import Path
+from edge_android.capstone import run_capstone
+
+with tempfile.TemporaryDirectory() as tmp:
+    out_dir = Path(tmp) / "bundle"
+    report_path = Path(tmp) / "release-gate.qmd"
+    manifest = run_capstone(
+        run_date="2026-12-20",
+        output_dir=out_dir,
+        report_md=report_path,
+        force=True,
+    )
+    print(f"gate_passed={manifest.gate_passed} | android_audit={manifest.android_audit_passed}")
+    print("\nbundle_manifest.json:")
+    print(json.dumps(manifest.model_dump(), indent=2))
+```
+
+### Kiểm chứng độ toàn vẹn của báo cáo tự động trong repo
+
+```{python}
+from edge_android.paths import get_project_root
+
+report_file = get_project_root() / "reports" / "latest-release-gate.qmd"
+if report_file.is_file():
+    lines = report_file.read_text(encoding="utf-8").splitlines()
+    print(f"Tracked report found: {len(lines)} lines")
+    for line in lines[:24]:
+        print(line)
+else:
+    print("Report not yet generated — run `make capstone`.")
+```
+
+::: {.callout-warning}
+## Nguyên tắc "Fail-Closed" trong CI Release Gate
+Nếu **bất kỳ** kiểm tra nào thất bại — `android_audit_passed == False`, thiếu cờ `max-page-size=16384`, sai lệch `SHA-256`, hoặc tụt `top1_agreement` dưới ngưỡng — `manifest.gate_passed` phải trả về `False` và pipeline phát hành **dừng lại ngay** thay vì âm thầm xuất bản artifact hỏng.
+:::
+
+### Kiểm chứng thực tế: Phát hiện hỏng 1 byte bằng SHA-256 trước khi `mmap`
+
+Đoạn code dưới đây tái hiện chính xác cơ chế bảo vệ của `ModelDeliveryManager.kt`: chỉ một bit bị lật trong file artifact sẽ làm đổi hoàn toàn mã băm `SHA-256`, chặn đứng lỗi `SIGBUS` hoặc sinh kết quả rác trên thiết bị user.
+
+```{python}
+import tempfile
+from pathlib import Path
+from edge_android.capstone import run_capstone, sha256_file
+
+with tempfile.TemporaryDirectory() as tmp:
+    out_dir = Path(tmp) / "bundle"
+    manifest = run_capstone("2026-12-20", out_dir, Path(tmp) / "rep.qmd", force=True)
+    art = manifest.artifacts[0]
+    orig_path = out_dir / art.filename
+    orig_hash = sha256_file(orig_path)
+
+    tampered_path = out_dir / f"tampered_{art.filename}"
+    raw = bytearray(orig_path.read_bytes())
+    raw[len(raw) // 2] ^= 0x01  # Flip a single bit in the middle of the model binary
+    tampered_path.write_bytes(bytes(raw))
+    tampered_hash = sha256_file(tampered_path)
+
+    print(f"Manifest SHA-256 : {art.sha256}")
+    print(f"Original SHA-256 : {orig_hash} (match={orig_hash == art.sha256})")
+    print(f"Tampered SHA-256 : {tampered_hash} (match={tampered_hash == art.sha256})")
+    assert orig_hash == art.sha256 and tampered_hash != art.sha256
+```
+
+### Kế hoạch Staged Rollout trên Google Play
+
+| Giai đoạn | Tỷ trọng fleet | Cổng dừng khẩn cấp (Rollback triggers) | Thời gian theo dõi |
+| --- | ---: | --- | --- |
+| **Internal / Dogfood** | `0.1%` | Crash rate > `0%`, `16 KB` emulator fail, leak RSS sau 50 lượt | 24–48 giờ |
+| **Canary** | `1%` | `SIGBUS` / native crash > `0.05%`, `lmkd` OOM tăng > `0.2%` | 2–3 ngày |
+| **Early Production** | `10%` | `p95` TTFT/TPOT trượt > `25%`, JSON validity < `99.0%` | 3–5 ngày |
+| **Broad Rollout** | `50% → 100%` | Theo dõi theo `soc_family` & `ram_tier` (`4/6/8/12 GiB`) | 7+ ngày |
+
+### Bảng xử lý nhanh các sự cố thường gặp (Failure-Mode Playbook)
+
+| Triệu chứng ngoài thực địa | Nguyên nhân gốc hay gặp nhất | Hướng khắc phục nhanh |
+| --- | --- | --- |
+| Play Console báo lỗi `16 KB alignment` | Prebuilt `.so` của SDK bên thứ ba biên dịch bằng NDK < r27 | Chạy `check_elf_alignment.sh`, nâng SDK & thêm `-Wl,-z,max-page-size=16384` |
+| App đột ngột restart, không có Java crash log | `lmkd` kill vì native RSS / KV-cache vượt ngân sách | Bật `mmap()`, giới hạn `max_seq_len`, unload ở `onTrimMemory()` |
+| Tốc độ chậm tụt một nửa sau 1 phút chat | Thermal throttling khi chạy CPU nhiều thread liên tục | Giảm xuống `2` threads ở `THERMAL_STATUS_MODERATE`, bật hybrid cloud fallback |
+| Output tiếng Việt xuất hiện ký tự `` | Decode UTF-8 từng token mảnh độc lập | Dùng `codecs.getincrementaldecoder("utf-8")` / streaming decoder của runtime |
+
+## 4. 20-Point Android Production Readiness Checklist
+
+Dùng danh sách này làm biên bản duyệt release thực tế (PR template / launch review):
+
+**A. Kiến trúc & Lượng tử hóa**
+1. [ ] Đã chạy tính toán **Roofline** xác nhận `decode` / `prefill` ceiling cho target SoC.
+2. [ ] Đã kiểm tra tỷ trọng **embedding table** và **KV-cache** ở `max_seq_len` thực tế.
+3. [ ] Đã chốt static shapes / bucket cố định (không còn dynamic op cắt nát NPU graph).
+4. [ ] Không đóng gói file ORT `ENABLE_ALL` xuất từ kiến trúc CPU khác (`NchwcTransformer`).
+5. [ ] Tập calibration chứa đủ **domain thật** (kể cả tiếng Việt có dấu, số, JSON).
+
+**B. Runtime & Nền tảng Android**
+6. [ ] **Không** sử dụng `NnApiDelegate` / NNAPI (deprecated Android 15+).
+7. [ ] Đã đối chiếu rõ lý do chọn **LiteRT-LM / ExecuTorch 1.0 / ORT / llama.cpp / AICore**.
+8. [ ] Đã tune `intra_op_num_threads` (tránh oversubscription nhân Little).
+9. [ ] Thực thi inference **100% ngoài Main Thread** bằng executor quản lý vòng đời.
+10. [ ] Tương tác JNI bằng **`DirectByteBuffer` (`GetDirectBufferAddress`)** kèm bounds check.
+
+**C. Bộ nhớ, Nhiệt độ & Đóng gói**
+11. [ ] Trọng số nạp qua **`mmap()`** (không chép toàn bộ vào heap bằng `malloc/fread`).
+12. [ ] Có `AutoCloseable` giải phóng native handle (không trông chờ JVM GC).
+13. [ ] Đã lắng nghe **`PowerManager.THERMAL_STATUS_*`** để giảm threads / hạ token / fallback cloud.
+14. [ ] Đã lắng nghe **`onTrimMemory()`** để giải phóng session trước khi bị `lmkd` kill.
+15. [ ] Biên dịch native `.so` bằng **NDK r27+**, cờ **`-Wl,-z,max-page-size=16384`**, chỉ ship **`arm64-v8a`**.
+16. [ ] Model lớn đóng gói qua **Play AI Packs** ($\le 1.5\text{ GB}$/pack) hoặc tải streaming có **`SHA-256` + `ATOMIC_MOVE`**.
+
+**D. Đánh giá, Giám sát & Phát hành**
+17. [ ] Đã tách biệt **cold init** và **warm `p50/p95/p99`**.
+18. [ ] Đã stress test **sustained thermal 5 phút** không cắm sạc.
+19. [ ] Đã kiểm tra **near-tie margin flips**, JSON validity và dấu tiếng Việt NFC ngoài cosine/KL.
+20. [ ] Telemetry **không chứa PII / raw prompt** và có kế hoạch staged rollout (1% → 10% → 50% → 100%).
+
+## 5. Bài tập tổng kết & Câu hỏi tự kiểm tra
+
+1. **Thực hành CLI:** Chạy `make capstone` và kiểm tra file `artifacts/capstone/bundle_manifest.json` trên máy bạn. Thử sửa 1 byte trong file `.onnx` đã xuất rồi tính lại `sha256_file` để xác nhận phát hiện hỏng file.
+2. **Thiết kế Rollout:** Vì sao khi rollout một bản quantization `W4A16` mới, bạn nên dùng **A/B staged rollout** theo `ram_tier` và `soc_family` thay vì đẩy 100% fleet cùng lúc?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Chỉ cần đổi 1 bit trong file `.onnx`, mã băm `SHA-256` thay đổi hoàn toàn (hiệu ứng thác lũ) ⇒ `ModelDeliveryManager.kt` lập tức ném `SecurityException`, xóa file `.tmp` và giữ nguyên bản model cũ hoạt động an toàn.
+2. Các lỗi driver GPU/NPU, crash `SIGBUS`, thermal throttling nghiêm trọng và `lmkd` OOM thường **chỉ lộ diện trên một nhóm SoC/driver cụ thể** ngoài thực địa. Staged rollout theo `ram_tier` & `soc_family` giúp khoanh vùng blast radius trong vài giờ trước khi mở rộng 100%.
+</details>
+
+## 6. Tài liệu tham khảo
+
+- Williams, S., Waterman, A., & Patterson, D. (2009). *Roofline: An Insightful Visual Performance Model for Multicore Architectures*. Communications of the ACM, 52(4), 65–76.
+- Jacob, B., et al. (2018). *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference*. CVPR 2018 (arXiv:1712.05877).
+- Xiao, G., et al. (2023). *SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models*. ICML 2023.
+- Ainslie, J., et al. (2023). *GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints*. EMNLP 2023.
+- Android Developers — *16 KB Page Size Support*, *Play for On-Device AI*, *NNAPI Deprecation*, *Thermal API*, & *lmkd*.
+- Google AI Edge (*LiteRT & LiteRT-LM*), PyTorch (*ExecuTorch 1.0*), & ONNX Runtime official documentation.

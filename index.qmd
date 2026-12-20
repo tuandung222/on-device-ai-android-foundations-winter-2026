@@ -1,0 +1,52 @@
+---
+title: "On-Device AI trên Android — Smol Models & SLMs"
+subtitle: "Giáo trình tiếng Việt executable-first: từ Roofline, Quantization, Runtime 2026 đến NDK, 16 KB Page Size & Release Gate"
+---
+
+::: {.callout-note}
+## Vì sao khóa học này tồn tại?
+Đưa một smol model hoặc Small Language Model (SLM `135M–1.7B`) chạy thật trên Android production **không phải** là chuyển đổi file weights rồi gọi API. Nó là bài toán hệ thống bị chi phối bởi **tường băng thông LPDDR**, **ngân sách nhiệt bền vững 2.5–5 W**, **bộ nhớ chia sẻ với `lmkd`**, và **chuẩn nền tảng Android 15+ (NNAPI deprecated, 16 KB page size)**.
+
+Khóa học được thiết kế **local-first, zero-slop, executable-first**: mọi công thức đều đi kèm code Python (`numpy` + `onnx` + `onnxruntime`) chạy thật trong CI và một thư mục [`android/`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/tree/main/android) reference skeleton có kiểm toán tự động.
+:::
+
+## Kiến trúc tổng thể từ Silicon đến Google Play
+
+```{mermaid}
+flowchart LR
+    M1["01 · Silicon & Roofline<br/>LPDDR · 2.5–5 W · Decode ceiling"] --> M2["02 · Graph & Formats<br/>ONNX Fusion · Partitions · mmap"]
+    M2 --> M3["03 · Quantization<br/>INT8 QDQ · W4 · SmoothQuant"]
+    M3 --> M4["04 · Runtimes (2026)<br/>LiteRT-LM · ExecuTorch · ORT"]
+    M4 --> M5["05 · SLM Systems<br/>GQA/MQA · Ring KV · JSON"]
+    M5 --> M6["06 · Android OS & NDK<br/>JNI · lmkd · 16 KB · AI Pack"]
+    M6 --> M7["07 · Bench & Gate<br/>Cold/Warm · Thermal · Drift"]
+    M7 --> M8["08 · Capstone Bundle<br/>SHA-256 · Manifest · CI Report"]
+    M8 --> M9["09 · Dev & Simulator ($0)<br/>AVD 16 KB · Device Stream · QAI Hub"]
+```
+
+## Những con số thực nghiệm nổi bật (kiểm chứng trực tiếp bằng CI)
+
+| Thí nghiệm | Kết quả đo thật / tính toán chuẩn | Bài học kỹ thuật |
+| --- | --- | --- |
+| **Gemma-3-1B vs SmolLM2-1.7B** | Embedding `30.2%` vs `5.9%`; KV FP16 `@4K`: **`27.0 MiB`** vs **`768.0 MiB`** | MQA + Sliding Window `512` cắt KV-cache **28.4×** dù vocab `262k` lớn hơn |
+| **SmoothQuant W8A8** (`alpha: 0.0 → 0.5`) | SQNR **`30.61 → 41.26 dB`** (+`10.65 dB`), MSE giảm ~`11.6×` | Khử outlier kênh activation trước khi cắt bit INT8 |
+| **ORT Graph Optimization** (`mobile_conv`) | `12 → 9 → 8` nodes (`max_abs_diff = 1.79e-07`) | Conv+BN fusion xóa toàn bộ 3 node BatchNorm lúc compile |
+| **Smol MLP Dynamic UINT8** | Nén **`3.61×`**, Cosine **`0.99977`**, nhưng Top-1 = **`93.8%`** | Cosine đẹp vẫn có thể đảo biên top-1; cần Release Gate |
+| **Static Ring-Buffer KV (`seq_len=96`)** | Dynamic concat: `192` allocs / `583,680 B` copy → Static: `2` allocs / `0 B` copy | Pre-allocate buffer tĩnh, INT8 KV giảm còn **`31.2%`** RAM (`45.54 dB`) |
+| **Android Skeleton Audit** (`android/`) | **`9/9` checks PASS** | NDK r27, `16 KB` align, `arm64-v8a`, zero `NnApiDelegate`, AI Pack, SHA-256 |
+
+## Bạn sẽ nhận được gì trong repo này?
+
+- **9 module bài giảng chuyên sâu** (`docs/01`–`09`): đều có Mermaid diagram, công thức KaTeX chuẩn, code Python chạy kiểm chứng, cảnh báo bẫy production, bài tập `<details>` và tài liệu tham khảo đã xác minh (bao gồm **Module 09: Quy trình Dev A–Z & Simulator / Cloud Device 0 đồng**).
+- **4 bộ slide Reveal.js** ([Slides](slides/index.qmd)) kèm ghi chú giảng viên (`::: {.notes}`).
+- **4 bài lab Python độc lập** (`labs/`) + bộ test `pytest` thực thi lại **mọi `{python}` chunk** trong cả 9 bài giảng.
+- **Thư viện Python `edge_android`** (`src/edge_android/`) và **Android Reference Skeleton** (`android/`: Kotlin + C++20 JNI + CMake 16 KB + Gradle Play AI Pack).
+- **Báo cáo Release Gate tự động** ([Quality / Release Gate](reports/latest-release-gate.qmd)) được tái sinh mỗi lần deploy GitHub Pages.
+
+## Chuỗi khóa học đồng bộ (`winter-2026`)
+
+- **LLM Data Engineering Foundations:** <https://tuandung222.github.io/llm-data-engineering-foundations-winter-2026/>
+- **Speech Data Engineering Foundations (ASR & TTS):** <https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/>
+- **On-Device AI on Android Foundations (bạn đang đọc):** <https://tuandung222.github.io/on-device-ai-android-foundations-winter-2026/>
+
+**Tác giả duy nhất:** `tuandung222` · **Giấy phép/stack:** Local-first CPU, `uv`, Python 3.12, Quarto, GitHub Actions.

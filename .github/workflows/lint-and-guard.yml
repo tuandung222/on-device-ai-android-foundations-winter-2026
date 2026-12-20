@@ -1,0 +1,50 @@
+name: Lint and Repo Size Guard
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run ruff lint check
+        run: uv run ruff check .
+
+      - name: Run ruff format check
+        run: uv run ruff format --check .
+
+      - name: Guard against committing files larger than 5 MB
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          limit = 5 * 1024 * 1024
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          oversized = []
+          for rel in tracked:
+              path = Path(rel)
+              if path.is_file() and path.stat().st_size > limit:
+                  oversized.append((rel, path.stat().st_size))
+          if oversized:
+              for rel, size in oversized:
+                  print(f"ERROR: Tracked file exceeds 5 MB: {rel} ({size / (1024 * 1024):.2f} MB)")
+              sys.exit(1)
+          print(f"OK: Checked {len(tracked)} tracked files; all <= 5 MB.")
+          PY

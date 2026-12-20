@@ -1,0 +1,76 @@
+---
+title: "Slide 02 — Quantization & Android Runtimes (2026)"
+subtitle: "Module 03 & 04 · On-Device AI trên Android"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    toc: false
+---
+
+## Integer-Only GEMM & `INT32` Accumulator
+
+$$
+Y = A B \approx (S_A S_B) \cdot \big(Q_A^{\text{int32}} \cdot Q_B^{\text{int32}}\big)
+$$
+
+- Với $K = 4{,}096$, tích cực đại của `INT8 × INT8` lên tới **`66,064,384`** → tràn ngay `INT16`, an toàn trong `INT32` (~`3.08%`).
+- Thực nghiệm `16×64 @ 64×32`: `SQNR = 38.66 dB`, `cos = 0.999932`.
+
+::: {.notes}
+Giải thích sự khác nhau giữa symmetric INT8 (không cần zero-point) và asymmetric UINT8 (hợp sau ReLU).
+:::
+
+## Activation Outliers & SmoothQuant
+
+- Transformer có kênh activation biên độ lớn gấp `20–30×`.
+- **SmoothQuant (`alpha=0.5`):** chuyển độ khó sang trọng số, không tốn thêm phép tính runtime.
+- Thực nghiệm repo: SQNR tăng **`30.61 dB → 41.26 dB`** (**+`10.65 dB`**), MSE giảm **`11.6×`**.
+
+::: {.notes}
+Liên hệ nhanh với AWQ (bảo vệ 1% kênh salient), GPTQ (Hessian), và SpinQuant (learned orthogonal rotations).
+:::
+
+## ORT Quantization: Static QDQ vs Dynamic UINT8
+
+- **`mobile_conv` (Static INT8 QDQ):** `21.80 KB` (`2.73×`), `cos = 0.99968`, Top-1 = **`100.0%`**.
+- **`smol_mlp` (Dynamic UINT8):** `28.18 KB` (`3.61×`), `cos = 0.99977`, Top-1 = **`93.8%`**.
+- **Bài học:** Cosine đẹp **không** đảm bảo giữ nguyên Top-1!
+
+::: {.notes}
+Nhắc học viên luôn calibrate bằng dữ liệu đại diện (có tiếng Việt, JSON, số) và dùng QAT nếu model < 0.5B tụt mạnh ở W4.
+:::
+
+## Cảnh báo Deprecation Bắt Buộc (2026)
+
+- **Android NNAPI:** Đã **chính thức deprecated từ Android 15 (API 35)** — không dùng `NnApiDelegate`.
+- **MediaPipe LLM (`tasks-genai`):** Chế độ **maintenance-only**.
+- **Đường chuẩn mới:** **LiteRT / LiteRT-LM** & **ExecuTorch 1.0**.
+
+::: {.notes}
+Nhấn mạnh điểm này vì nhiều bài hướng dẫn trên mạng năm 2023–2024 vẫn khuyên dùng NnApiDelegate.
+:::
+
+## Bản đồ 5 Runtime trên Android
+
+- **LiteRT / LiteRT-LM:** `.litertlm`, LLGuidance (JSON), ModelSync, CPU/GPU/NPU.
+- **ExecuTorch 1.0:** `.pte`, `torch.export`, XNNPACK + **KleidiAI**, **Qualcomm QNN**.
+- **ONNX Runtime / ORT GenAI:** `.onnx`, CI parity tốt, QDQ trưởng thành.
+- **`llama.cpp` / GGUF:** CPU NEON/KleidiAI + Vulkan, tích hợp C++ đơn giản.
+- **Android AICore (Gemini Nano):** system-managed, 0 MB download, không nạp custom weights.
+
+::: {.notes}
+Dùng hàm `recommend_runtime()` trong Module 04 để chọn theo modality, fleet, và giới hạn APK.
+:::
+
+## Thread Oversubscription trên big.LITTLE
+
+- Thực nghiệm ORT CPU trên `mobile_conv`:
+  - `1 thread`: **`0.0145 ms`** (nhanh nhất)
+  - `8 threads`: **`0.0300 ms`** (chậm hơn **>2×**!)
+- **Quy tắc:** Ghim số luồng theo nhân Prime/Big (thường `2–4`), luôn đo thật bằng Perfetto.
+
+::: {.notes}
+Nhân Little chậm sẽ kéo toàn bộ barrier sync ở mỗi layer (straggler effect).
+:::

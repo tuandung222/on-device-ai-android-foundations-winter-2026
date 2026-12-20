@@ -1,0 +1,20 @@
+---
+title: "Bộ Slide Giảng Dạy — On-Device AI trên Android (Reveal.js)"
+subtitle: "Xây dựng trực tiếp từ Quarto — deploy tự động lên GitHub Pages"
+---
+
+## Danh sách 4 bộ Slide
+
+| Bộ slide | Phạm vi Module | Nội dung trọng tâm | Thời lượng |
+| --- | --- | --- | --- |
+| [01 — Mobile Silicon, Roofline & Graph Lowering](module-01-02-silicon-and-graphs.qmd) | Module 01 & 02 | LPDDR wall, Roofline, Decode vs Prefill, Conv+BN fusion, Fallback ping-pong & `mmap` | ~30 phút |
+| [02 — Quantization & Android Runtimes (2026)](module-03-04-quantization-and-runtimes.qmd) | Module 03 & 04 | `INT32` GEMM, SmoothQuant, QDQ, NNAPI deprecation, LiteRT-LM / ExecuTorch 1.0 & Threads | ~35 phút |
+| [03 — SLM KV-Cache & Android OS / NDK](module-05-06-slm-and-android-os.qmd) | Module 05 & 06 | GQA/MQA, Sliding Window, Static Ring KV, `DirectByteBuffer`, `lmkd`, 16 KB & AI Packs | ~35 phút |
+| [04 — Benchmarking, Release Gate & Capstone](module-07-08-benchmarking-and-capstone.qmd) | Module 07 & 08 | Cold/Warm, Thermal Curve, Near-tie flips, SHA-256 Manifest & 20-Point Checklist | ~30 phút |
+
+::: {.callout-tip}
+## Phím tắt trình chiếu Reveal.js
+- Nhấn **`S`** để mở **Speaker View** (ghi chú giảng viên).
+- Nhấn **`O`** để xem **Slide Overview**.
+- Nhấn **`F`** để bật **Fullscreen**.
+:::

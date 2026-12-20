@@ -1,0 +1,185 @@
+---
+title: "Module 03 — Quantization Engineering (INT8, W4A16, SmoothQuant & QDQ)"
+subtitle: "Affine math, Integer-only INT32 accumulation, Group-wise INT4, Outliers & ORT PTQ thực chiến"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~3.0 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Module 01–02, xác suất cơ bản · **Môi trường** CPU (Python 3.12, `numpy`, `onnxruntime`)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Nắm vững toán học **Affine Quantization** (symmetric vs asymmetric, per-tensor vs per-channel, **group-wise INT4**) và cơ chế **Integer-only GEMM** dùng accumulator `INT32` (Jacob et al., 2018).
+- Giải thích và tái hiện trực tiếp **bài toán Activation Outliers** trên Transformer (Dettmers et al., 2022) rồi khử nhiễu bằng **SmoothQuant** (Xiao et al., 2023), đối chiếu với tư tưởng **AWQ** (Lin et al., 2024), **GPTQ** (Frantar et al., 2023) và **SpinQuant** (Liu et al., 2025).
+- Chạy thật `onnxruntime.quantization` cả hai đường: **Static INT8 QDQ** (trên ConvNet với `quant_pre_process`) và **Dynamic UINT8** (trên MLP), kiểm chứng **SQNR, Cosine Similarity, KL Divergence và Top-1 Agreement**.
+- Biết chính xác khi nào **PTQ đủ dùng**, khi nào buộc phải **QAT + Distillation**, và những layer nào không được lượng tử hóa thô.
+:::
+
+## 1. Đặt vấn đề: Lượng tử hóa không chỉ là "ép kiểu float xuống int"
+
+Trên mobile, quantization giải quyết đồng thời cả **bộ nhớ**, **băng thông LPDDR** (Module 01) và **năng lượng mỗi phép MAC** (phép nhân `INT8` tiêu tốn ít diện tích mạch và điện năng hơn nhiều so với `FP32`). Tuy nhiên, sai lầm kinh điển là lượng tử hóa một cách mù quáng mà không hiểu hai câu hỏi:
+
+1. **Dải giá trị (`dynamic range`) bị chi phối bởi outlier ra sao?** Chỉ cần 1–2 kênh activation có biên độ lớn gấp 25× bình thường, một `scale` duy nhất (`per-tensor`) sẽ dìm toàn bộ 98% phần tử còn lại xuống vài mức nguyên quanh `0`!
+2. **Đo chất lượng sai lệch như thế nào?** Một model bị lượng tử hóa hỏng có thể vẫn giữ **Cosine Similarity > 0.999** nhưng làm **đảo dấu top-1** ở những token sát nút (dấu ngoặc JSON, chữ số, hoặc dấu tiếng Việt).
+
+## 2. Bản chất kỹ thuật: Toán học Affine Quantization & Các trường phái hiện đại
+
+### 2.1 Symmetric vs Asymmetric Affine Quantization
+
+Ánh xạ số thực $x \in \mathbb{R}$ sang số nguyên $q \in [q_{\min}, q_{\max}]$ với bước nhảy $S > 0$ và điểm không nguyên $Z$:
+
+$$
+q = \text{clip}\!\left(\text{round}\!\left(\frac{x}{S}\right) + Z,\; q_{\min},\; q_{\max}\right), \qquad
+\hat{x} = S \cdot (q - Z)
+$$
+
+- **Symmetric (`INT8` signed, $Z = 0$, $q \in [-127, 127]$):** Không tốn thêm phép trừ zero-point trong kernel GEMM; chuẩn cho trọng số đối xứng quanh `0`.
+- **Asymmetric (`UINT8`, $q \in [0, 255]$):** Phù hợp với activation bị lệch sau `ReLU` ($x \ge 0$), không lãng phí nửa dải số nguyên âm.
+
+### 2.2 Integer-only GEMM với `INT32` Accumulator
+
+Theo Jacob et al. (2018), để nhân hai ma trận đối xứng $A \approx S_A Q_A$ và $B \approx S_B Q_B$ hoàn toàn bằng phần cứng số nguyên:
+
+$$
+Y = A B \approx (S_A S_B) \cdot \underbrace{\big(Q_A^{\text{int32}} \cdot Q_B^{\text{int32}}\big)}_{\text{INT32 accumulator}}
+$$
+
+Tại sao **bắt buộc** dùng `INT32` accumulator? Tích của hai số `INT8` có thể tới $127^2 = 16{,}129$, cộng dồn qua chiều $K = 4{,}096$ lên tới $6.6 \times 10^7$ — vượt xa giới hạn `INT16` (`32,767`)! Trên phần cứng thực tế (Arm `i8mm` / Hexagon), hệ số $M = S_A S_B$ được xấp xỉ thành phép nhân fixed-point + dịch bit để không phải gọi ALU `FP32` trong vòng lặp chính.
+
+### 2.3 Per-tensor, Per-channel, Group-wise INT4 & Khử Outliers
+
+```{mermaid}
+flowchart TB
+    Q["Chiến lược Quantization cho Android (2026)"]
+    Q --> W8["W8A8 (INT8 / QDQ)<br/>Chuẩn cho Vision/Audio/NPU"]
+    Q --> W4["W4A16 / W4A8 (Group-wise g=32/64/128)<br/>Chuẩn cho SLM decode (memory-bound)"]
+    W8 --> SQ["SmoothQuant / Rotation<br/>(Khử activation outliers)"]
+    W4 --> GPTQ["GPTQ (Hessian) · AWQ (1% salient channels)<br/>· SpinQuant (learned orthogonal rotations)"]
+```
+
+- **SmoothQuant (Xiao et al., 2023):** Trong Transformer, trọng số thường khá mượt còn activation lại có outlier cố định theo kênh (*channel-wise*, Dettmers et al., 2022). SmoothQuant chuyển độ khó từ activation sang weight bằng phép biến đổi tương đương toán học:
+  $$
+  Y = (X \cdot \text{diag}(s)^{-1}) \cdot (\text{diag}(s) \cdot W) = \hat{X} \hat{W}, \qquad
+  s_j = \frac{\max(|X_j|)^\alpha}{\max(|W_j|)^{1 - \alpha}}
+  $$
+  Tham số $\alpha \in [0, 1]$ điều khiển tỷ lệ "chia sẻ độ khó" (thường $\alpha = 0.5$ cân bằng tốt nhất).
+- **AWQ (Lin et al., 2024):** Giữ nguyên độ chính xác của ~1% trọng số *salient* (nhân với các kênh activation lớn) bằng phép scale tương đương trước khi lượng tử hóa INT4 — **không** cần mixed-precision kernel khó chạy trên mobile.
+- **GPTQ (Frantar et al., 2023):** Dùng thông tin đạo hàm bậc hai (Hessian xấp xỉ) để cập nhật bù sai số lượng tử hóa lần lượt từng cột trọng số.
+- **SpinQuant (Liu et al., 2025):** Học các ma trận quay trực giao (orthogonal rotations) để "xoay" phân phối activation/weights/KV-cache cho đồng đều hơn trước khi cắt bit thấp (`4-bit`).
+
+### 2.4 Bảng ra quyết định: PTQ vs QAT & Các layer nhạy cảm
+
+- **PTQ (Post-Training Quantization):** Đủ dùng cho `W8A8` trên CNN/Encoder và `W4A16` trên SLM $\ge 1\text{B}$ có tập calibration đại diện (theo hướng dẫn nền tảng của Nagel et al., 2021).
+- **QAT (Quantization-Aware Training) + Distillation:** Cần thiết khi model rất nhỏ ($< 0.5\text{B}$) bị tụt độ chính xác mạnh ở `W4` hoặc `W4A8` cho NPU.
+- **Layer cần cẩn trọng (keep FP16/INT8 high precision hoặc tách riêng):** `RMSNorm`/`LayerNorm`, `Softmax`, `RoPE`, lớp `embed_tokens` và `lm_head` (nơi ảnh hưởng trực tiếp tới biên quyết định logits).
+
+::: {.callout-warning}
+## Bẫy thực tế khi chạy `onnxruntime.quantization`
+1. **Dùng sai dynamic quantization cho Conv:** `quantize_dynamic` của ORT chủ yếu tối ưu cho `MatMul`/`LSTM` (SLM/MLP). Với `Conv2d` (vision/audio), hãy chạy **Static INT8 QDQ** (`QuantFormat.QDQ`, `QuantType.QInt8`, `per_channel=True`) kèm `quant_pre_process(..., skip_symbolic_shape=True)` nếu đồ thị đã có static shapes.
+2. **Calibration data lệch phân phối:** Dùng noise ngẫu nhiên hoặc chỉ 1 câu tiếng Anh để calibrate model tiếng Việt có dấu sẽ tạo `scale/zero_point` sai nghiêm trọng ngoài thực tế. Luôn calibrate bằng **100–500 mẫu đại diện** đúng domain (kể cả câu dài, số, JSON).
+:::
+
+## 3. Thực hành chạy thật: INT32 MatMul, Group-wise INT4 & SmoothQuant
+
+```{python}
+import numpy as np
+from edge_android.quantization import (
+    benchmark_smoothquant_w8a8,
+    integer_only_matmul_int8,
+    quantization_metrics,
+    quantize_groupwise_int4,
+)
+
+rng = np.random.default_rng(7)
+
+# 1. Integer-only INT8 MatMul with INT32 accumulator
+a = rng.normal(0.0, 1.0, size=(16, 64)).astype(np.float32)
+b = rng.normal(0.0, 0.2, size=(64, 32)).astype(np.float32)
+mm = integer_only_matmul_int8(a, b)
+print(
+    f"INT32 MatMul: acc_dtype={mm['acc_dtype']}, max|acc|={mm['acc_max_abs']}, "
+    f"SQNR={mm['sqnr_db']} dB, cos={mm['cosine_sim']}, max_err={mm['max_abs_err']}"
+)
+
+# 2. Group-wise INT4 sweep (FP16 scale per group)
+w = rng.normal(0.0, 0.1, size=(128, 256)).astype(np.float32)
+print("\nGroup-wise INT4 trade-off:")
+for g in (32, 64, 128, 256):
+    _, _, deq, bpw = quantize_groupwise_int4(w, group_size=g)
+    m = quantization_metrics(w, deq)
+    print(f"  g={g:<3} | {bpw:.4f} bpw | SQNR={m['sqnr_db']:>5.2f} dB | cos={m['cosine_sim']}")
+
+# 3. SmoothQuant alpha sweep on activations with 28x / 24x outlier channels
+print("\nSmoothQuant W8A8 alpha sweep (outlier channels x28 and x24):")
+for r in benchmark_smoothquant_w8a8(seed=42):
+    print(
+        f"  alpha={r['alpha']:<4} | SQNR={r['sqnr_db']:>5.2f} dB | "
+        f"cos={r['cosine_sim']:.6f} | MSE={r['mse']:.6f} | max_err={r['max_abs_err']:.4f}"
+    )
+```
+
+Nhìn rõ tác động của **SmoothQuant**: không thay đổi một phép tính hay độ rộng bit nào lúc inference (`W8A8` thuần), chỉ bằng phép biến đổi `diag(s)` trước khi cắt bit, **SQNR nhảy từ `30.61 dB` (`alpha=0.0`) lên `41.26 dB` (`alpha=0.5`) — tăng `+10.65 dB` và giảm MSE gần `11.6×`!**
+
+### Chạy thật ORT Static INT8 QDQ (Conv) & Dynamic UINT8 (MLP)
+
+```{python}
+import tempfile
+from pathlib import Path
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.graph_export import build_mobile_conv_onnx, build_smol_mlp_onnx
+from edge_android.quantization import (
+    benchmark_smoothquant_w8a8,
+    evaluate_onnx_parity,
+    quantize_onnx_dynamic_uint8,
+    quantize_onnx_static_qdq,
+)
+
+rng = np.random.default_rng(123)
+conv_samples = [rng.normal(0.0, 1.0, size=(1, 3, 32, 32)).astype(np.float32) for _ in range(32)]
+mlp_samples = [rng.normal(0.0, 1.0, size=(1, 64)).astype(np.float32) for _ in range(32)]
+
+with tempfile.TemporaryDirectory() as tmp:
+    td = Path(tmp)
+    conv_fp32 = build_mobile_conv_onnx(td / "conv_fp32.onnx", seed=42)
+    conv_qdq = quantize_onnx_static_qdq(conv_fp32, td / "conv_qdq.onnx", conv_samples[:16])
+    print("Mobile ConvNet (Static INT8 QDQ):", evaluate_onnx_parity(conv_fp32, conv_qdq, conv_samples[16:]))
+
+    mlp_fp32 = build_smol_mlp_onnx(td / "mlp_fp32.onnx", seed=42)
+    mlp_dyn = quantize_onnx_dynamic_uint8(mlp_fp32, td / "mlp_dyn.onnx")
+    print("Smol MLP (Dynamic UINT8):       ", evaluate_onnx_parity(mlp_fp32, mlp_dyn, mlp_samples[16:]))
+
+sq_rows = benchmark_smoothquant_w8a8(seed=42)
+fig, ax = plt.subplots(figsize=(7.2, 3.8))
+ax.plot([r["alpha"] for r in sq_rows], [r["sqnr_db"] for r in sq_rows], marker="o", lw=2.2, color="#1b9e77")
+ax.set_xlabel("SmoothQuant alpha (0 = chỉ weight, 1 = đẩy hết sang weight)")
+ax.set_ylabel("SQNR (dB)")
+ax.set_title("Khôi phục độ chính xác W8A8 bằng SmoothQuant trên kênh outlier")
+ax.grid(True, alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+Đừng bỏ lỡ chi tiết đắt giá ở output của **Smol MLP (Dynamic UINT8)**: dung lượng nén **3.61×**, `mean_cosine_sim = 0.99977`, `mean_kl_div = 0.00027` — nhìn qua tưởng "hoàn hảo", nhưng `top1_agreement = 0.9375` (`15/16` mẫu)! Đây là lý do **Module 07** bắt buộc kiểm tra **margin flips** và **task-level eval** thay vì tin mù vào mỗi cosine similarity.
+
+## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
+
+1. **Giải thích vật lý:** Tại sao `alpha=1.0` trong bảng SmoothQuant ở trên lại **kém hơn** `alpha=0.5` (`35.59 dB` vs `41.26 dB`)?
+2. **Toán học `INT32`:** Với `Q_A, Q_B ∈ [-127, 127]`, nếu chiều tích trong $K = 4{,}096$, giá trị cực đại tuyệt đối có thể xảy ra trong accumulator là bao nhiêu? Nó chiếm bao nhiêu % dải dương của `INT32` (`2^31 - 1`)?
+3. **Chiến lược nén:** Bạn có `Qwen2.5-0.5B` chạy trên Android Mid (6 GiB). Bạn nên chọn `W8A8`, `W4A16 g=64` hay `W2`? Giải thích đánh đổi giữa bandwidth, chất lượng và hỗ trợ kernel.
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Tại `alpha=1.0`, toàn bộ biên độ outlier từ activation bị đẩy hết sang weight (`w_hat = w * max_x`), làm weight xuất hiện outlier khổng lồ và bị méo khi lượng tử hóa per-channel/per-tensor. `alpha=0.5` chia đều độ khó cho cả `X` và `W`.
+2. $4{,}096 \times 127 \times 127 = 66{,}064{,}384$, chỉ chiếm khoảng **3.08%** của $2{,}147{,}483{,}647$ — hoàn toàn an toàn không tràn số `INT32`, nhưng sẽ tràn ngay nếu dùng `INT16` (`32,767`).
+3. **`W4A16 g=64`** là điểm ngọt (sweet spot) cho SLM decode trên mobile CPU/GPU vì decode bị chặn bởi băng thông LPDDR; `W8A8` nặng gần gấp đôi còn `W2` gây suy giảm mạnh chất lượng tiếng Việt/logic trên model 0.5B và thiếu kernel tối ưu phổ biến. (Nếu target NPU bắt buộc integer activation, hãy dùng **W4A8** kèm calibration/QAT.)
+</details>
+
+## 5. Tài liệu tham khảo
+
+- Jacob, B., Kligys, S., Chen, B., Zhu, M., Tang, M., Howard, A., Adam, H., & Kalenichenko, D. (2018). *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference*. CVPR 2018 (arXiv:1712.05877).
+- Nagel, M., Fournarakis, M., Amjad, R. A., Bondarenko, Y., van Baalen, M., & Blankevoort, T. (2021). *A White Paper on Neural Network Quantization*. Qualcomm AI Research (arXiv:2106.08295).
+- Dettmers, T., Lewis, M., Belkada, Y., & Zettlemoyer, L. (2022). *LLM.int8(): 8-bit Matrix Multiplication for Transformers at Scale*. NeurIPS 2022.
+- Frantar, E., Ashkboos, S., Hoefler, T., & Alistarh, D. (2023). *GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers*. ICLR 2023 (arXiv:2210.17323).
+- Xiao, G., Lin, J., Seznec, M., Wu, H., Demouth, J., & Han, S. (2023). *SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models*. ICML 2023.
+- Lin, J., Tang, J., Tang, H., Yang, S., Chen, W.-M., Wang, W.-C., Xiao, G., Dang, X., Gan, C., & Han, S. (2024). *AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration*. MLSys 2024.
+- Liu, Z., Zhao, C., Fedorov, I., Soran, B., Choudhary, D., Krishnamoorthi, R., Chandra, V., Tian, Y., & Blankevoort, T. (2025). *SpinQuant: LLM Quantization with Learned Rotations*. ICLR 2025.

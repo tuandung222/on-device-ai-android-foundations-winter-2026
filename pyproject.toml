@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "on-device-ai-android-foundations-winter-2026"
+version = "0.1.0"
+authors = [{ name = "tuandung222" }]
+description = "Bài giảng tiếng Việt về nền tảng triển khai smol model & SLM lên Android (local-first, Quarto + GitHub Actions)"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.14.0",
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "matplotlib>=3.9.0",
+    "jupyter>=1.1.0",
+    "ipykernel>=6.29.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/edge_android"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -1,0 +1,69 @@
+---
+title: "Báo cáo Release Gate tự động"
+subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — 2026-12-20"
+---
+
+::: {.callout-note}
+## Kết luận tổng thể: **PASS**
+- **Run date:** `2026-12-20` · **Target SDK:** API `35` · **Page alignment:** `16384` bytes (`16 KB`)
+- **ABI:** `arm64-v8a` · **Delivery:** `play_ai_pack_on_demand`
+- **Android Skeleton Audit:** `9/9` checks PASS
+:::
+
+## 1. Tối ưu đồ thị ONNX (Mobile ConvNet)
+
+| Mức tối ưu ORT | Số node | Kích thước | Max abs diff vs FP32 |
+| --- | ---: | ---: | ---: |
+| `DISABLE_ALL` | 12 | 59.62 KB | 0.00e+00 |
+| `ENABLE_BASIC` | 9 | 58.24 KB | 1.79e-07 |
+| `ENABLE_ALL` | 8 | 58.57 KB | 1.79e-07 |
+
+## 2. Quantization Parity & Cold/Warm Release Gate
+
+| Artifact | Quantization | Size (KB) | Ratio | Cosine Sim | KL Div | Top-1 | Cold (ms) | Warm p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mobile_conv` | Static INT8 QDQ | 21.80 | 2.73x | 0.99968 | 0.00008 | 100.0% | 0.67 | 0.015 |
+| `smol_mlp` | Dynamic UINT8 | 28.18 | 3.61x | 0.99977 | 0.00027 | 93.8% | 0.40 | 0.004 |
+
+## 3. Ma trận khả thi bộ nhớ Android (INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)
+
+| Model | Device Tier | Weights | KV-Cache | Est. PSS / Budget | `lmkd` Risk |
+| --- | --- | ---: | ---: | ---: | --- |
+| `SmolLM2-135M` | `android_low_4gb` | 68.2 MiB | 45.0 MiB | 365.3 / 1126.0 MiB | **SAFE** |
+| `SmolLM2-135M` | `android_mid_6gb` | 68.2 MiB | 45.0 MiB | 365.3 / 1843.0 MiB | **SAFE** |
+| `SmolLM2-135M` | `android_flagship_12gb` | 68.2 MiB | 45.0 MiB | 365.3 / 4096.0 MiB | **SAFE** |
+| `SmolLM2-360M` | `android_low_4gb` | 183.3 MiB | 80.0 MiB | 475.2 / 1126.0 MiB | **SAFE** |
+| `SmolLM2-360M` | `android_mid_6gb` | 183.3 MiB | 80.0 MiB | 475.2 / 1843.0 MiB | **SAFE** |
+| `SmolLM2-360M` | `android_flagship_12gb` | 183.3 MiB | 80.0 MiB | 475.2 / 4096.0 MiB | **SAFE** |
+| `Qwen2.5-0.5B` | `android_low_4gb` | 250.3 MiB | 24.0 MiB | 462.7 / 1126.0 MiB | **SAFE** |
+| `Qwen2.5-0.5B` | `android_mid_6gb` | 250.3 MiB | 24.0 MiB | 462.7 / 1843.0 MiB | **SAFE** |
+| `Qwen2.5-0.5B` | `android_flagship_12gb` | 250.3 MiB | 24.0 MiB | 462.7 / 4096.0 MiB | **SAFE** |
+| `Gemma-3-1B` | `android_low_4gb` | 506.6 MiB | 19.0 MiB | 624.3 / 1126.0 MiB | **SAFE** |
+| `Gemma-3-1B` | `android_mid_6gb` | 506.6 MiB | 19.0 MiB | 624.3 / 1843.0 MiB | **SAFE** |
+| `Gemma-3-1B` | `android_flagship_12gb` | 506.6 MiB | 19.0 MiB | 624.3 / 4096.0 MiB | **SAFE** |
+| `Qwen2.5-1.5B` | `android_low_4gb` | 782.1 MiB | 56.0 MiB | 840.4 / 1126.0 MiB | **WARN** |
+| `Qwen2.5-1.5B` | `android_mid_6gb` | 782.1 MiB | 56.0 MiB | 840.4 / 1843.0 MiB | **SAFE** |
+| `Qwen2.5-1.5B` | `android_flagship_12gb` | 782.1 MiB | 56.0 MiB | 840.4 / 4096.0 MiB | **SAFE** |
+
+## 4. Android Production Skeleton Audit (`android/`)
+
+| Compliance Check | Trạng thái |
+| --- | --- |
+| `page_size_16kb_linker_flag` | PASS |
+| `ndk_r27_or_newer` | PASS |
+| `arm64_only_abi_filter` | PASS |
+| `no_deprecated_nnapi_delegate` | PASS |
+| `play_ai_pack_configured` | PASS |
+| `jni_zero_copy_direct_buffer` | PASS |
+| `engine_off_main_thread_autocloseable` | PASS |
+| `thermal_and_trim_memory_guards` | PASS |
+| `sha256_and_atomic_delivery` | PASS |
+
+## 5. Manifest Artifacts (`bundle_manifest.json`)
+
+| Artifact | Quantization | Size | SHA-256 (prefix) | Gate |
+| --- | --- | ---: | --- | --- |
+| `mobile_conv` | `static_int8_qdq` | 21.80 KB | `3acf13b35f08d5aa...` | PASS |
+| `smol_mlp` | `dynamic_uint8` | 28.18 KB | `e0c02411ea8d2f28...` | PASS |
+
+*(Báo cáo được sinh tự động bởi `python -m edge_android.capstone` trong CI.)*

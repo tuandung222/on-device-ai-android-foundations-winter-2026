@@ -1,0 +1,67 @@
+---
+title: "Slide 03 — SLM KV-Cache & Android OS / NDK"
+subtitle: "Module 05 & 06 · On-Device AI trên Android"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    toc: false
+---
+
+## Tại sao MHA giết chết RAM trên Android?
+
+- **`SmolLM2-1.7B` (MHA `n_kv=32`):**
+  - Weights INT4 `g=64`: `867.1 MiB`
+  - KV-cache FP16 `@4K`: **`768.0 MiB`** (gần bằng cả model!)
+- **`Gemma-3-1B` (MQA `n_kv=1`, Sliding Window `512`):**
+  - Weights INT4 `g=64`: `506.6 MiB`
+  - KV-cache FP16 `@4K`: **`27.0 MiB`** (nhỏ hơn **28.4×**!).
+
+::: {.notes}
+Chỉ ra cấu hình thực từ HuggingFace config.json: 4 global + 22 local layers giúp giữ KV siêu nhỏ.
+:::
+
+## Static Ring-Buffer KV-Cache (`seq_len=96`)
+
+- **Naive recompute:** `4,656` K/V projections.
+- **Dynamic `concat`:** `192` allocs · **`583,680 B`** copied.
+- **Static Ring FP32:** **`2` allocs · `0 B` copied** (`max_abs_diff = 0.0`).
+- **Static Ring INT8:** buffer giảm còn **`31.2%`** (`3,840 B` vs `12,288 B`, **`SQNR = 45.54 dB`**).
+
+::: {.notes}
+Nhắc thêm lưu ý UTF-8 incremental buffer khi stream token tiếng Việt có dấu để tránh ký tự lỗi.
+:::
+
+## Zero-Copy JNI & An toàn Native Memory
+
+- **Off Main Thread:** `SingleThreadExecutor` tránh ANR và race condition.
+- **`DirectByteBuffer` + `GetDirectBufferAddress`:** không copy qua JVM heap, luôn check capacity.
+- **`AutoCloseable`:** JVM GC **không** theo dõi hàng trăm MB native RSS!
+
+::: {.notes}
+Tham chiếu trực tiếp file `EdgeInferenceEngine.kt` và `jni_bridge.cpp` trong thư mục `android/`.
+:::
+
+## `mmap()` vs `malloc()` dưới áp lực `lmkd`
+
+- `Qwen2.5-1.5B` (`INT4 g=64`, `S=2048`) trên **Android Low 4 GiB (`1126 MiB` budget)**:
+  - `mmap=True`: `anon = 332.0 MiB`, `PSS = 840.4 MiB` → **`WARN`**
+  - `mmap=False`: `anon = 1114.1 MiB` (**`98.9%`**) → **`HIGH_OOM_RISK`**
+- Cờ `android:largeHeap="true"` **vô dụng** với bộ nhớ C++ native!
+
+::: {.notes}
+Giải thích cơ chế kernel drop clean file-backed pages khi chịu áp lực RAM.
+:::
+
+## Luật Google Play 2025–2026: 16 KB & AI Packs
+
+- **16 KB Page Size (bắt buộc Android 15+, Nov 2025):**
+  - Nâng **NDK r27+** + cờ `-Wl,-z,max-page-size=16384`.
+- **Chỉ ship `arm64-v8a`** để cắt giảm kích thước AAB.
+- **Play AI Packs (PODAI):** tối đa **`1.5 GB`/pack**, **`4 GB`** tổng, miễn phí CDN + device targeting.
+- **Atomic delivery:** stream `.tmp` → `fd.sync()` → **`SHA-256`** → `ATOMIC_MOVE`.
+
+::: {.notes}
+Nhắc học viên không bao giờ tải trực tiếp đè lên file đang mmap để tránh SIGBUS crash vĩnh viễn.
+:::

@@ -1,0 +1,75 @@
+---
+title: "Slide 04 — Benchmarking, Release Gate & Capstone"
+subtitle: "Module 07 & 08 · On-Device AI trên Android"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    toc: false
+---
+
+## 4 Lỗi Benchmark Kinh Điển trên Mobile
+
+1. Bỏ qua **Cold start** (mmap, arena, shader compile).
+2. Chỉ đo **Burst 10 giây**, bỏ qua **Sustained Thermal Throttling**.
+3. Chỉ báo **`mean`**, che giấu tail **`p95 / p99`**.
+4. Đo khi cắm sạc USB hoặc trong phòng lạnh (hoặc lấy số MacBook suy ra Android).
+
+::: {.notes}
+Mô hình nhiệt 300s trong repo minh họa drop 41.9% từ 18.0 tok/s (10s burst) xuống p05 = 10.46 tok/s.
+:::
+
+## Silent Quantization Drift & Near-Tie Flips
+
+- Ví dụ trong Module 07: chỉ lệch tối đa **`0.08`** ở logits `5.10 vs 5.04`.
+- **`cosine_sim = 0.999915`**, nhưng **top-1 bị đảo**!
+- Bắt buộc đo **JSON schema validity**, **slot F1**, và **dấu tiếng Việt NFC** ngoài perplexity/cosine.
+
+::: {.notes}
+Dẫn chứng trực tiếp `smol_mlp` Dynamic UINT8: cosine 0.99977 nhưng top-1 93.75%, bị strict gate 0.95 chặn ngay.
+:::
+
+## Công cụ Profiling & Telemetry Sạch Quyền Riêng Tư
+
+- **Perfetto:** soi CPU migration big.LITTLE, futex, UI frame drop.
+- **`adb dumpsys meminfo` / `thermalservice`:** bắt leak RSS & trạng thái nhiệt.
+- **Qualcomm AI Hub:** kiểm thử đa đời Snapdragon.
+- **Telemetry:** cấm gửi raw prompt/PII; chỉ gửi metrics cấu trúc + `thermal_status`.
+
+::: {.notes}
+Khi `thermal_status >= SEVERE` hoặc thiếu RAM, Hybrid Router chuyển gracefully sang cloud khi user đồng ý.
+:::
+
+## Capstone: `edge_android.capstone` (Fail-Closed)
+
+- Export `FP32` → ORT Graph Opt → Quantize (`INT8 QDQ` + `Dyn UINT8`).
+- Kiểm tra Release Gate + Ma trận RAM 3 tier + **Android Skeleton Audit (`9/9` PASS)**.
+- Xuất **`bundle_manifest.json`** (`SHA-256`, `16 KB`, `arm64-v8a`, `thermal_policy`) bằng atomic write.
+
+::: {.notes}
+Mỗi lần push lên main hoặc chạy lịch cron, GitHub Actions tự tái sinh báo cáo `reports/latest-release-gate.qmd` và deploy lên GitHub Pages.
+:::
+
+## Dev & Test 0 Đồng: Không Cần Mua Máy Android
+
+- **Host CPU / Python CI (`$0`):** vòng lặp ~5s export, quantize, parity & Release Gate.
+- **Android Emulator AVD 16 KB (`$0`):** UI, JNI/C++, `readelf -l` `0x4000`, `am send-trim-memory`, `thermalservice override-status`.
+- **Android Device Streaming (Firebase Spark, `$0` quota):** máy Pixel/Samsung thật qua ADB over SSL.
+- **Qualcomm AI Hub (`$0` dev tier):** compile & profile Hexagon NPU thật từ Python (`qai_hub`).
+- **Firebase Test Lab (Spark, `$0`):** **`10` ảo + `5` thật/ngày** (reset `00:00 PST`).
+
+::: {.notes}
+Nhắc học viên: tuyệt đối không dùng số đo ms/tok-s trên Emulator để báo cáo tốc độ thực địa.
+:::
+
+## Tổng kết: 20-Point Readiness Checklist
+
+- **Silicon & Graph:** Roofline · KV-cache budget · static shapes · tránh `ENABLE_ALL` chéo kiến trúc.
+- **Quant & Runtime:** Calibration đúng domain · zero `NnApiDelegate` · tune `threads` · `DirectByteBuffer`.
+- **Android OS:** `mmap()` · `AutoCloseable` · Thermal & `onTrimMemory` · **NDK r27 / 16 KB** · Play AI Pack.
+- **Ship & Monitor:** Cold/Warm · 5-min thermal · near-tie flips · staged rollout `1% → 10% → 50% → 100%`.
+
+::: {.notes}
+Kết thúc khóa học — hướng dẫn người học chạy `make capstone` và tùy chỉnh bài toán thật của riêng họ.
+:::

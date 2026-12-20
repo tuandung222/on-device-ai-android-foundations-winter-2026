@@ -1,0 +1,187 @@
+---
+title: "Module 02 — Graph Capture, Lowering & Binary Formats"
+subtitle: "ONNX IR, Graph Fusion (Conv+BN), bẫy NPU/CPU fallback ping-pong, FlatBuffers vs Protobuf & mmap"
+---
+
+> **Trình độ** trung cấp · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Module 01, mạng neural cơ bản · **Môi trường** CPU (Python 3.12, `onnx 1.24`, `onnxruntime 1.32`)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Phân biệt rõ **training graph** với **inference IR** (ví dụ `torch.export` → `.pte`, ONNX IR → `.onnx`, LiteRT → `.tflite`/`.litertlm`).
+- Chạy thật bộ tối ưu đồ thị của **ONNX Runtime** (`DISABLE_ALL`, `ENABLE_BASIC`, `ENABLE_ALL`) để kiểm chứng **Conv + BatchNorm fusion** và xác minh sai số số học (`max_abs_diff`).
+- Mô hình hóa **Graph Partitioning Penalty** khi một operator không được NPU hỗ trợ làm đứt gãy đồ thị thành nhiều mảnh NPU ↔ CPU.
+- So sánh **Protobuf (`.onnx`)**, **FlatBuffers (`.tflite`/`.pte`)**, **`.gguf`** và cơ chế **`mmap()` zero-copy** trên trang nhớ `4 KB` vs **`16 KB`** của Android 15+.
+:::
+
+## 1. Đặt vấn đề: Tại sao không chạy thẳng Python/PyTorch eager trên điện thoại?
+
+Ở môi trường train, eager execution (chạy từng lệnh Python tuần tự) cực kỳ tiện cho debug. Nhưng trên Android, nó mang theo ba gánh nặng không chấp nhận được:
+
+1. **Runtime overhead & dynamic dispatch:** Mỗi toán tử riêng lẻ (`Conv`, `BatchNorm`, `ReLU`, `Add`) kích hoạt một lần đọc/ghi tensor trung gian qua LPDDR và một lần cấp phát bộ nhớ.
+2. **Không biết trước toàn bộ đồ thị (No whole-graph optimization):** Không thể gộp `BatchNorm` vào trọng số `Conv` (constant folding), không thể lập kế hoạch tái sử dụng vùng nhớ (**static memory arena**), và càng không thể đẩy một subgraph liền mạch sang NPU.
+3. **Định dạng lưu trữ không thân thiện với `mmap()`:** File nặng, cần parse toàn bộ vào RAM heap trước khi dùng (tăng gấp đôi peak RAM lúc cold start!).
+
+Quá trình **export → lower → optimize → partition → serialize** biến mạng neural động thành một gói nhị phân tĩnh sẵn sàng chạy bằng C/C++ trên điện thoại.
+
+## 2. Bản chất kỹ thuật: Graph Fusion, Fragmentation & Binary Layout
+
+### 2.1 Pipeline hạ tầng biên dịch (Lowering Pipeline)
+
+```{mermaid}
+flowchart LR
+    PT["Training Model<br/>(PyTorch / JAX)"] -->|"torch.export /<br/>converter"| IR["Graph IR tĩnh<br/>(ONNX / StableHLO / Edge IR)"]
+    IR -->|"Constant folding,<br/>Conv+BN fusion, layout"| OPT["Optimized Graph<br/>(Giảm node & memory traffic)"]
+    OPT -->|"Partitioner<br/>(XNNPACK / QNN / LiteRT)"| PART["Subgraph Partitions<br/>(NPU islands + CPU fallback)"]
+    PART -->|"Serialize + align"| BIN["Binary Artifact<br/>(.onnx / .tflite / .pte / .gguf)"]
+```
+
+### 2.2 Constant Folding & Operator Fusion
+
+Xét chuỗi `Conv2d → BatchNormalization` ở thời điểm **inference** (các tham số `mean`, `var`, `gamma`, `beta` đều đã cố định):
+
+$$
+\text{BN}(y) = \gamma \frac{y - \mu}{\sqrt{\sigma^2 + \varepsilon}} + \beta
+$$
+
+Vì phép nhân chập $y = W * x + b$ là tuyến tính, ta gộp trực tiếp `BN` vào trọng số và bias mới của `Conv` **ngay lúc compile** (không tốn bất kỳ phép tính nào lúc chạy trên máy user):
+
+$$
+W_{\text{fused}} = W \cdot \frac{\gamma}{\sqrt{\sigma^2 + \varepsilon}}, \qquad
+b_{\text{fused}} = (b - \mu) \cdot \frac{\gamma}{\sqrt{\sigma^2 + \varepsilon}} + \beta
+$$
+
+Tương tự, trên các mô hình mobile hiện đại, bộ tối ưu còn thực hiện:
+
+- **Layout transformation:** `NCHW` (PyTorch mặc định) ↔ `NHWC` (tối ưu cho NEON/GPU/NPU di động) hoặc `NCHWc` (block-packed cho CPU x86/Arm).
+- **Transformer fusion:** Gộp `RMSNorm`, `LayerNorm`, `RotaryEmbedding` (RoPE), `ScaledDotProductAttention` (SDPA) và `MatMul+Add` để giữ activation nằm trong thanh ghi/cache thay vì vòng ra LPDDR.
+
+### 2.3 Cái bẫy số một trên NPU: Graph Partitioning & Fallback Ping-Pong
+
+Nhiều AIE tưởng rằng: *"chỉ cần 23/24 layer chạy trên NPU, 1 layer chạy trên CPU là nhanh rồi"*. Thực tế phụ thuộc vào **số biên chuyển tiếp (`transitions`)**:
+
+- Mỗi lần chuyển `NPU → CPU → NPU`, runtime phải **flush cache/DMA**, chuyển đổi layout/kiểu dữ liệu (ví dụ FP16/INT8 trên NPU ↔ FP32 trên CPU), đồng bộ hàng đợi (**barrier sync**), và ghi/đọc toàn bộ activation tensor qua RAM dùng chung.
+- Với 12 layer rải rác xen kẽ rơi về CPU (24 partitions, 23 transitions), overhead đồng bộ & chép bộ nhớ dễ nuốt sạch tốc độ tiết kiệm được từ NPU!
+
+### 2.4 Binary Formats & `mmap()` Zero-Copy
+
+| Định dạng | Kiến trúc serialization | `mmap()` zero-copy | Hệ sinh thái chính | Lưu ý thực chiến |
+| --- | --- | --- | --- | --- |
+| **`.onnx`** | Protobuf | Hạn chế (tùy external data) | ONNX Runtime / ORT GenAI | IR đa nền tảng chuẩn công nghiệp; file chuẩn tốt cho CI/quantize |
+| **`.tflite` / `.litertlm`** | FlatBuffers | **Rất tốt** | LiteRT / LiteRT-LM | Đọc trực tiếp bảng offset từ trang file mà không giải nén/parse heap |
+| **`.pte`** | FlatBuffers | **Rất tốt** | ExecuTorch 1.0 | Đóng gói kèm backend delegate blob (XNNPACK / QNN) |
+| **`.gguf`** | Header KV + aligned tensor blobs | **Rất tốt** | llama.cpp | Tự mô tả metadata tokenizer/quant; alignment chuẩn cho `mmap` |
+
+Khi gọi `mmap()`, OS **không** nạp ngay toàn bộ file weight 500 MB vào RAM. Nó chỉ ánh xạ địa chỉ ảo; các trang sạch (clean file-backed pages) chỉ nạp khi truy cập và kernel có thể **evict** chúng mà không phải ghi swap khi thiết bị thiếu RAM. Ngược lại, **nếu bạn dùng `fread()`/`malloc()` để chép file vào heap**, bộ nhớ đó trở thành **anonymous dirty RAM** — nhân tố bị `lmkd` (Low Memory Killer Daemon) giết đầu tiên!
+
+::: {.callout-warning}
+## Bẫy thực tế khi serialize model đã tối ưu
+1. **Cảnh báo `NchwcTransformer` của ORT:** Khi lưu model ở mức `ORT_ENABLE_ALL`, ONNX Runtime có thể chèn toán tử tối ưu layout **riêng cho phần cứng máy build** (ví dụ x86 AVX hay Apple Silicon). Tuyệt đối **không** đóng gói file `ENABLE_ALL` tạo trên máy dev laptop để mang thẳng lên Android `arm64-v8a` — hãy giao file IR sạch (`FP32` / `QDQ` / `ENABLE_BASIC`) và để runtime trên thiết bị tự tối ưu lúc load hoặc biên dịch AOT đúng target SoC!
+2. **Đường nối `16 KB` page size:** Từ tháng 11/2025, Google Play bắt buộc app targeting Android 15+ hỗ trợ **16 KB page size** cho native `.so` libraries. Khi thiết kế offset căn chỉnh tensor trong file `mmap`, cần lưu ý đuôi trang (internal fragmentation) lớn hơn so với `4 KB`.
+:::
+
+## 3. Thực hành chạy thật: ONNX Graph Fusion, Partitioning & Page Alignment
+
+```{python}
+import tempfile
+from pathlib import Path
+import numpy as np
+from edge_android.graph_export import (
+    build_mobile_conv_onnx,
+    compute_mmap_page_alignment,
+    inspect_onnx_graph,
+    optimize_and_compare_ort,
+    simulate_partition_fragmentation,
+)
+
+rng = np.random.default_rng(42)
+sample = rng.normal(0.0, 1.0, size=(1, 3, 32, 32)).astype(np.float32)
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_dir = Path(tmp)
+    fp32_path = build_mobile_conv_onnx(tmp_dir / "mobile_conv.onnx", seed=42)
+    raw_info = inspect_onnx_graph(fp32_path)
+    print(f"Raw ONNX: {raw_info['num_nodes']} nodes, ops={raw_info['op_counts']}, params={raw_info['total_params']}")
+
+    rows = optimize_and_compare_ort(fp32_path, tmp_dir / "opt", sample)
+    print("\nORT Graph Optimization Levels:")
+    for r in rows:
+        print(
+            f"  {r['level']:<13} | nodes={r['num_nodes']:>2} | size={r['file_kb']:>5.2f} KB "
+            f"| max_abs_diff={r['max_abs_diff']:.2e} | ops={r['op_counts']}"
+        )
+
+print("\nNPU <-> CPU Partition Fragmentation (24 layers, 1 MiB activation, 25 GB/s, 120 us sync):")
+for label, fallbacks in [
+    ("0 fallback (pure NPU)", []),
+    ("1 layer fallback (#12)", [12]),
+    ("3 scattered fallbacks", [4, 12, 20]),
+    ("12 alternating fallbacks", list(range(1, 24, 2))),
+]:
+    res = simulate_partition_fragmentation(24, fallbacks, activation_bytes=1024 * 1024)
+    print(f"  {label:<26} -> {res}")
+
+print("\nmmap page alignment tail waste for a 100,000-byte section:")
+for page_sz in (4096, 16384):
+    print(f"  page={page_sz:>5} B -> {compute_mmap_page_alignment(100_000, page_sz)}")
+```
+
+Chú ý 3 phát hiện trực tiếp từ output thực thi ở trên:
+
+- **`DISABLE_ALL` (12 nodes) → `ENABLE_BASIC` (9 nodes):** đúng **3 node `BatchNormalization` biến mất hoàn toàn** vì được gộp đại số vào 3 node `Conv` với sai số làm tròn FP32 chỉ `1.79e-07`.
+- **`ENABLE_BASIC` (9 nodes) → `ENABLE_ALL` (8 nodes):** giảm thêm 1 node nhờ gộp layout/activation (`Nchwc` / `Conv+Relu`), dung lượng nhỉnh nhẹ (`58.24` → `58.57 KB`) do metadata/padding của kernel.
+- **Overhead phân mảnh đồ thị:** `12` layer fallback xen kẽ tạo ra **`24` partitions** và **`23` transitions**, cộng thêm **`3.72 ms` overhead vô ích** cho một activation chỉ `1 MiB`! Nếu model tổng thời gian chỉ ~`5 ms`, bạn vừa làm chậm ứng dụng gần gấp đôi.
+
+### Trực quan hóa tác động của Fallback Ping-Pong
+
+```{python}
+import matplotlib.pyplot as plt
+from edge_android.graph_export import simulate_partition_fragmentation
+
+counts = [0, 1, 2, 3, 4, 6, 8, 12]
+fallback_sets = [list(range(1, 24, max(1, 24 // c)))[:c] if c > 0 else [] for c in counts]
+transfer_ms = []
+sync_ms = []
+for fbs in fallback_sets:
+    res = simulate_partition_fragmentation(24, fbs, activation_bytes=1024 * 1024)
+    transfer_ms.append(float(res["transfer_ms"]))
+    sync_ms.append(float(res["sync_ms"]))
+
+fig, ax = plt.subplots(figsize=(7.6, 4.0))
+ax.bar(counts, transfer_ms, label="Transfer (DMA / LPDDR)", color="#2b8cbe")
+ax.bar(counts, sync_ms, bottom=transfer_ms, label="Boundary sync overhead (120 us/transition)", color="#de2d26")
+ax.set_xlabel("Số layer rơi về CPU (xen kẽ trong mạng 24 layer)")
+ax.set_ylabel("Overhead cộng thêm (ms)")
+ax.set_title("Chi phí ẩn của NPU <-> CPU Fallback Ping-Pong")
+ax.legend()
+ax.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+### Checklist trước khi export graph cho Android
+
+1. **Dynamic axes hay static shapes?** NPU/DSP gần như luôn yêu cầu static shape (hoặc bucket cố định như `S ∈ {128, 512, 1024}`).
+2. **Tránh ops khó lower:** `NonZero`, `Where` phụ thuộc dữ liệu động, vòng lặp `Loop` lồng nhau, hay Python `dict`/`if` trong `forward()`.
+3. **Kiểm tra parity sau export:** So sánh `FP32 PyTorch` vs `FP32 ONNX/PTE` trên tối thiểu 50–200 mẫu thật trước khi đụng đến quantization — nếu sai số đã lớn ở bước export thì quantization sẽ che lấp nguyên nhân gốc.
+
+## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
+
+1. **Tự cài đặt:** Từ công thức ở mục 2.2, tự kiểm chứng bằng `numpy` rằng `Conv(W_fused, b_fused)` cho output khớp `BatchNorm(Conv(W, b))` đến mức `1e-5` ở FP32.
+2. **Phân tích partitioning:** Nếu `fallback_indices = [10, 11, 12]` (3 layer liên tiếp) so với `[4, 12, 20]` (3 layer rải rác) trên mạng 24 layer, số `transitions` và overhead chênh nhau bao nhiêu lần?
+3. **Thiết kế hệ thống:** Tại sao dùng `mmap()` cho file trọng số `500 MB` giúp giảm rủi ro crash cold-start nhưng vẫn không khiến mức sử dụng RAM báo cáo trên `PSS` bằng `0`?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Chú ý nhân `W` theo **out_channel axis (`axis=0`)**: `(gamma / sqrt(var + eps))[:, None, None, None] * W`.
+2. Ba layer **liên tiếp** `[10, 11, 12]` chỉ tạo **1 island CPU ⇒ `2` transitions** (`0.3239 ms`), trong khi 3 layer **rải rác** `[4, 12, 20]` tạo **3 islands ⇒ `6` transitions** (`0.9717 ms`) — nặng hơn đúng **3 lần**! Bài học: nếu buộc phải fallback CPU, hãy gom cụm thay vì rải đều.
+3. Khi inference chạm tới các trang file weights, kernel vẫn phải nạp chúng vào page cache vật lý để đọc; do đó chúng vẫn xuất hiện trong `file-backed RSS/PSS`. Điểm mạnh là kernel có thể **reclaim** các trang sạch này bất cứ lúc nào khi thiết bị chịu áp lực bộ nhớ (khác với anonymous dirty heap).
+</details>
+
+## 5. Tài liệu tham khảo
+
+- ONNX Runtime Documentation — *Graph Optimizations in ONNX Runtime* (`ORT_DISABLE_ALL`, `ORT_ENABLE_BASIC`, `ORT_ENABLE_ALL`).
+- PyTorch ExecuTorch 1.0 Documentation — *Exporting with `torch.export`, Partitioners & `.pte` Serialization*.
+- Google AI Edge Documentation — *LiteRT FlatBuffers Format & CompiledModel API*.
+- Android Developers Documentation — *Support 16 KB Page Sizes* (Google Play requirement for Android 15+ targeting apps).
+- Howard, A. G., Zhu, M., Chen, B., Kalenichenko, D., Wang, W., Weyand, T., Andreetto, M., & Adam, H. (2017). *MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications*. arXiv:1704.04861.

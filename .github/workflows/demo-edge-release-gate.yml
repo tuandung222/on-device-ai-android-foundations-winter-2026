@@ -1,0 +1,65 @@
+name: Demo Edge Release Gate
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      run_date:
+        description: "Logical run date (YYYY-MM-DD)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  edge-release-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Resolve run date
+        id: meta
+        run: |
+          RUN_DATE="${{ inputs.run_date }}"
+          if [ -z "$RUN_DATE" ]; then
+            RUN_DATE="$(date -u +%Y-%m-%d)"
+          fi
+          echo "run_date=$RUN_DATE" >> "$GITHUB_OUTPUT"
+
+      - name: Run Edge Capstone Release Gate
+        run: |
+          uv run python -m edge_android.capstone \
+            --run-date "${{ steps.meta.outputs.run_date }}" \
+            --output-dir artifacts/release-gate \
+            --report-md artifacts/release-gate/release-gate-report.qmd \
+            --force
+
+      - name: Publish report to job summary
+        run: |
+          uv run python -c '
+          import os, re
+          from pathlib import Path
+          text = Path("artifacts/release-gate/release-gate-report.qmd").read_text(encoding="utf-8")
+          text = re.sub(r"\A---\n.*?\n---\n*", "", text, count=1, flags=re.DOTALL)
+          lines = [ln for ln in text.splitlines() if not ln.strip().startswith(":::")]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines).strip() + "\n")
+          '
+
+      - name: Upload release bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: edge-release-bundle-${{ steps.meta.outputs.run_date }}
+          path: artifacts/release-gate
+          retention-days: 14

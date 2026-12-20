@@ -1,0 +1,67 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+    - syllabus.qmd
+    - "docs/*.qmd"
+    - "slides/*.qmd"
+    - "reports/*.qmd"
+    - glossary.qmd
+
+website:
+  title: "On-Device AI trên Android — Smol Models & SLMs"
+  site-url: "https://tuandung222.github.io/on-device-ai-android-foundations-winter-2026/"
+  repo-url: "https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026"
+  repo-actions: [source, issue]
+  page-navigation: true
+  search: true
+  navbar:
+    left:
+      - text: "Trang chủ"
+        href: index.qmd
+      - text: "Giáo trình"
+        href: syllabus.qmd
+      - text: "Bài giảng"
+        href: docs/01-mobile-silicon-roofline.qmd
+      - text: "Slides"
+        href: slides/index.qmd
+      - text: "Dev & Simulator"
+        href: docs/09-dev-workflow-and-emulators.qmd
+      - text: "Release Gate"
+        href: reports/latest-release-gate.qmd
+  sidebar:
+    style: "docked"
+    contents:
+      - index.qmd
+      - syllabus.qmd
+      - section: "9 Module bài giảng"
+        contents:
+          - docs/01-mobile-silicon-roofline.qmd
+          - docs/02-graph-lowering-formats.qmd
+          - docs/03-quantization-engineering.qmd
+          - docs/04-android-runtimes-delegation.qmd
+          - docs/05-slm-prefill-decode-kvcache.qmd
+          - docs/06-android-ndk-memory-thermal-packaging.qmd
+          - docs/07-benchmarking-quality-telemetry.qmd
+          - docs/08-capstone-android-release-bundle.qmd
+          - docs/09-dev-workflow-and-emulators.qmd
+      - section: "Slide giảng dạy"
+        contents:
+          - slides/index.qmd
+      - section: "Báo cáo tự động"
+        contents:
+          - reports/latest-release-gate.qmd
+      - glossary.qmd
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    code-copy: true
+    code-fold: false
+
+execute:
+  warning: false
+  echo: true
