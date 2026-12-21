@@ -1,4 +1,4 @@
-"""Validate Quarto config, slides, workflows, leak guards, and execute all docs/*.qmd chunks."""
+"""Validate Quarto config, 5 slides, workflows, hygiene guards & all 9 lecture Python chunks."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ import yaml
 from edge_android.paths import get_project_root
 
 _PY_BLOCK_RE = re.compile(r"```\{python[^}]*\}\n(.*?)```", re.DOTALL)
-_SLIDE_LINK_RE = re.compile(r"\]\(([^)]+\.qmd)\)")
+_MERMAID_RE = re.compile(r"```\{mermaid\}\n(.*?)```", re.DOTALL)
+_SLIDE_LINK_RE = re.compile(r"\]\((module-[^)]+\.qmd)\)")
 
 
 def _extract_sidebar_hrefs(items: list) -> list[str]:
@@ -48,7 +49,7 @@ def test_slide_decks_exist_use_revealjs_and_have_notes() -> None:
     slides_dir = root / "slides"
     index_text = (slides_dir / "index.qmd").read_text(encoding="utf-8")
     linked_slides = _SLIDE_LINK_RE.findall(index_text)
-    assert len(linked_slides) == 4
+    assert len(linked_slides) == 5
     for rel_name in linked_slides:
         slide_path = slides_dir / rel_name
         assert slide_path.is_file(), f"Missing slide deck: {rel_name}"
@@ -68,20 +69,46 @@ def test_github_workflow_yamls_are_valid() -> None:
 
 
 def test_no_local_file_uri_or_home_path_leaks() -> None:
-    """Prevent local macOS file:// URIs or /Users/ paths from leaking into published docs."""
+    """Prevent local macOS file:// URIs or /Users/ paths anywhere in tracked repo files."""
     root = get_project_root()
     targets = (
         [root / "index.qmd", root / "syllabus.qmd", root / "glossary.qmd", root / "README.md"]
         + sorted((root / "docs").glob("*.qmd"))
         + sorted((root / "slides").glob("*.qmd"))
         + sorted((root / "reports").glob("*.qmd"))
+        + sorted((root / "src").rglob("*.py"))
+        + sorted((root / "labs").glob("*.py"))
+        + sorted((root / "tests").glob("*.py"))
+        + sorted(p for p in (root / "android").rglob("*") if p.is_file())
     )
     for path in targets:
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8")
+        if path.name == "test_qmd_and_workflows.py":
+            continue
         assert "file://" not in text, f"Local file:// URI leak in {path.relative_to(root)}"
         assert "/Users/" not in text, f"Local /Users/ path leak in {path.relative_to(root)}"
+
+
+def test_prose_terminology_and_rendering_hygiene() -> None:
+    """Guard against empty backticks, Mermaid $0 math collisions, and banned phrasing."""
+    root = get_project_root()
+    doc_files = (
+        [root / "index.qmd", root / "syllabus.qmd", root / "glossary.qmd", root / "README.md"]
+        + sorted((root / "docs").glob("*.qmd"))
+        + sorted((root / "slides").glob("*.qmd"))
+    )
+    banned = ["zero-slop", "đảo dấu top-1", "điểm không nguyên", "đầu K/V", "đầu key/value"]
+    for path in doc_files:
+        text = path.read_text(encoding="utf-8")
+        for phrase in banned:
+            assert phrase not in text, f"Banned term '{phrase}' in {path.relative_to(root)}"
+        # Catch broken empty inline code spans like `` `` `` (excluding triple backticks).
+        cleaned = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        assert "``" not in cleaned, f"Empty/broken backticks in {path.relative_to(root)}"
+        for mermaid in _MERMAID_RE.findall(text):
+            assert "$0" not in mermaid, f"Unescaped $0 inside Mermaid in {path.relative_to(root)}"
 
 
 def _lecture_qmds() -> list[Path]:
@@ -96,9 +123,10 @@ def test_lecture_depth_and_python_chunks(
 ) -> None:
     content = qmd_path.read_text(encoding="utf-8")
     line_count = len(content.splitlines())
-    assert line_count >= 160, f"{qmd_path.name} is too thin ({line_count} lines)"
+    assert line_count >= 200, f"{qmd_path.name} is too thin ({line_count} lines)"
     assert "```{mermaid}" in content, f"{qmd_path.name} must include a Mermaid diagram"
     assert ".callout-warning" in content, f"{qmd_path.name} must include production pitfalls"
+    assert ".callout-tip" in content, f"{qmd_path.name} must include a Cheat Sheet tip box"
     assert "<details>" in content, f"{qmd_path.name} must include collapsible hints/answers"
     assert "Tài liệu tham khảo" in content, f"{qmd_path.name} must include verified references"
 

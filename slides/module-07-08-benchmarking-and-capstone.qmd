@@ -9,67 +9,98 @@ format:
     toc: false
 ---
 
-## 4 Lỗi Benchmark Kinh Điển trên Mobile
+## 4 lỗi benchmark phổ biến nhất trên Android
 
-1. Bỏ qua **Cold start** (mmap, arena, shader compile).
-2. Chỉ đo **Burst 10 giây**, bỏ qua **Sustained Thermal Throttling**.
-3. Chỉ báo **`mean`**, che giấu tail **`p95 / p99`**.
-4. Đo khi cắm sạc USB hoặc trong phòng lạnh (hoặc lấy số MacBook suy ra Android).
+1. Bỏ quên **Cold Start** (`mmap`, arena, compile GPU shader lần đầu).
+2. Chỉ đo **Burst 10 giây**, bỏ qua **hạ xung nhiệt bền vững**.
+3. Chỉ báo **`mean`**, che giấu tail **`p95 / p99`** (`RenderThread` / big→Little).
+4. Đo khi cắm sạc USB hoặc suy diễn tốc độ laptop sang điện thoại.
 
 ::: {.notes}
-Mô hình nhiệt 300s trong repo minh họa drop 41.9% từ 18.0 tok/s (10s burst) xuống p05 = 10.46 tok/s.
+- Quy chuẩn đo thật: release build bật R8, rút sạc, pin 40–60%, nghỉ 5 phút giữa hai lần đo.
 :::
 
-## Silent Quantization Drift & Near-Tie Flips
+## Đường cong suy giảm nhiệt (`300s`)
 
-- Ví dụ trong Module 07: chỉ lệch tối đa **`0.08`** ở logits `5.10 vs 5.04`.
-- **`cosine_sim = 0.999915`**, nhưng **top-1 bị đảo**!
-- Bắt buộc đo **JSON schema validity**, **slot F1**, và **dấu tiếng Việt NFC** ngoài perplexity/cosine.
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+from edge_android.benchmark_gate import simulate_sustained_thermal_curve
+
+t, y, s = simulate_sustained_thermal_curve(burst_tps=18.0, duration_sec=300, throttle_onset_sec=45, steady_ratio=0.58)
+fig, ax = plt.subplots(figsize=(7.6, 3.8))
+ax.plot(t, y, lw=2.2, color="#d95f02", label="Throughput (tok/s)")
+ax.axhline(s["burst_10s_avg_tps"], color="#2b8cbe", linestyle="--", label=f"10s Burst Avg ({s['burst_10s_avg_tps']} tok/s)")
+ax.axhline(s["sustained_p05_tps"], color="#b2182b", linestyle=":", label=f"Sustained p05 ({s['sustained_p05_tps']} tok/s)")
+ax.set_xlabel("Thời gian chạy liên tục (giây)")
+ax.set_ylabel("tok/s")
+ax.legend(fontsize=8.4)
+ax.grid(True, alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Dẫn chứng trực tiếp `smol_mlp` Dynamic UINT8: cosine 0.99977 nhưng top-1 93.75%, bị strict gate 0.95 chặn ngay.
+- Con số 18.0 tok/s tụt 41.9% xuống p05 = 10.46 tok/s trong mô hình phân tích 300s.
+- Chính sách Hybrid Routing: MODERATE -> 2 threads, SEVERE -> 1 thread / cloud, CRITICAL -> unload!
 :::
 
-## Công cụ Profiling & Telemetry Sạch Quyền Riêng Tư
+## Silent Quantization Drift: Near-Tie Top-1 Flip
 
-- **Perfetto:** soi CPU migration big.LITTLE, futex, UI frame drop.
-- **`adb dumpsys meminfo` / `thermalservice`:** bắt leak RSS & trạng thái nhiệt.
-- **Qualcomm AI Hub:** kiểm thử đa đời Snapdragon.
-- **Telemetry:** cấm gửi raw prompt/PII; chỉ gửi metrics cấu trúc + `thermal_status`.
+- Logits FP32 `[5.10, 5.04, ...]` vs Quant `[5.02, 5.09, ...]` (chênh chỉ `0.08`).
+- **`cosine_sim = 0.999915`**, nhưng **đảo nhãn top-1**!
+- Bắt buộc eval **JSON schema validity**, **slot F1**, và **dấu tiếng Việt NFC (`hóa`/`hòa`)**.
 
 ::: {.notes}
-Khi `thermal_status >= SEVERE` hoặc thiếu RAM, Hybrid Router chuyển gracefully sang cloud khi user đồng ý.
+- Nhấn mạnh thuật ngữ chính xác: gọi là "đảo nhãn top-1" (*top-1 flip*), tránh nhầm sang nghĩa đổi dấu cộng/trừ.
 :::
 
-## Capstone: `edge_android.capstone` (Fail-Closed)
+## Perfetto & Telemetry sạch PII
 
-- Export `FP32` → ORT Graph Opt → Quantize (`INT8 QDQ` + `Dyn UINT8`).
-- Kiểm tra Release Gate + Ma trận RAM 3 tier + **Android Skeleton Audit (`9/9` PASS)**.
-- Xuất **`bundle_manifest.json`** (`SHA-256`, `16 KB`, `arm64-v8a`, `thermal_policy`) bằng atomic write.
+- Có sẵn **`android/edge_trace.pbtxt`** trong repo (`sched_switch`, `cpu_frequency`, `atrace`).
+- Đánh dấu pha bằng `Trace.beginSection("slm_prefill")` / `ATrace_beginSection`.
+- Mở trace tại **`ui.perfetto.dev`**.
+- **Cấm gửi raw prompt/PII** — chỉ gửi `soc_model`, `ram_tier`, `thermal_status`, `tpot_p95_ms`, `peak_pss_mib`.
 
 ::: {.notes}
-Mỗi lần push lên main hoặc chạy lịch cron, GitHub Actions tự tái sinh báo cáo `reports/latest-release-gate.qmd` và deploy lên GitHub Pages.
+- Kiểm tra `adb shell dumpsys meminfo` trước & sau load/unload để phát hiện rò rỉ native RSS.
 :::
 
-## Dev & Test 0 Đồng: Không Cần Mua Máy Android
+## Capstone Pipeline: Fail-Closed (`exit 1`)
 
-- **Host CPU / Python CI (`$0`):** vòng lặp ~5s export, quantize, parity & Release Gate.
-- **Android Emulator AVD 16 KB (`$0`):** UI, JNI/C++, `readelf -l` `0x4000`, `am send-trim-memory`, `thermalservice override-status`.
-- **Android Device Streaming (Firebase Spark, `$0` quota):** máy Pixel/Samsung thật qua ADB over SSL.
-- **Qualcomm AI Hub (`$0` dev tier):** compile & profile Hexagon NPU thật từ Python (`qai_hub`).
-- **Firebase Test Lab (Spark, `$0`):** **`10` ảo + `5` thật/ngày** (reset `00:00 PST`).
+```{mermaid}
+flowchart LR
+    EXP["Export FP32"] --> OPT["ORT Opt"] --> Q["QDQ + Dyn UINT8"]
+    Q --> GATE["Strict Gate<br/>(64 eval, top1 >= 95%)"]
+    GATE --> AUD["12-check android/ Audit"]
+    AUD --> MAN["Atomic SHA-256 Manifest<br/>(5 thermal levels)"]
+```
+
+- **`mobile_conv` (QDQ):** **`98.44%`** Top-1 · **`smol_mlp` (Dyn UINT8):** **`98.44%`** Top-1.
+- Trượt bất kỳ cổng nào ⇒ **`sys.exit(1)`** chặn CI ngay!
 
 ::: {.notes}
-Nhắc học viên: tuyệt đối không dùng số đo ms/tok-s trên Emulator để báo cáo tốc độ thực địa.
+- Mở trực tiếp trang `reports/latest-release-gate.html` cho học viên xem ma trận 5 model × 3 tier máy cực gọn.
+- Bản v2 giữ nguyên ngưỡng strict >= 95% trên 64 mẫu eval, không hạ ngầm xuống 93%.
 :::
 
-## Tổng kết: 20-Point Readiness Checklist
+## Dual-Slot Rollback & Staged Rollout
 
-- **Silicon & Graph:** Roofline · KV-cache budget · static shapes · tránh `ENABLE_ALL` chéo kiến trúc.
-- **Quant & Runtime:** Calibration đúng domain · zero `NnApiDelegate` · tune `threads` · `DirectByteBuffer`.
-- **Android OS:** `mmap()` · `AutoCloseable` · Thermal & `onTrimMemory` · **NDK r27 / 16 KB** · Play AI Pack.
-- **Ship & Monitor:** Cold/Warm · 5-min thermal · near-tie flips · staged rollout `1% → 10% → 50% → 100%`.
+- **Dual-slot:** chạy `models/v1/`, tải bản mới vào `models/v2/` → chỉ đổi con trỏ sau khi qua `SHA-256` + smoke test.
+- **Xóa cache khi nâng phiên bản:** GPU shader cache + Prompt KV-cache cũ.
+- **Rollout:** `0.1%` Dogfood → `1%` Canary → `10%` Early Prod → `50% → 100%` theo `soc_family` & `ram_tier`.
 
 ::: {.notes}
-Kết thúc khóa học — hướng dẫn người học chạy `make capstone` và tùy chỉnh bài toán thật của riêng họ.
+- Cho thấy Remote Config kill-switch giúp quay lại v1 tức thì mà không bắt user tải lại 500 MB.
+:::
+
+## 20-Point Checklist (`[P0]` Blockers)
+
+- **No `NnApiDelegate`** · **NDK r27+, `ORT >= 1.22`, `16 KB` (`0x4000`)**.
+- **`proguard-rules.pro` (R8)** · **off Main Thread + `AutoCloseable`**.
+- **Null-safe JNI + `std::memmove`** · **`mmap()` + `SHA-256` + `ATOMIC_MOVE`**.
+- **`TRIM_MEMORY_BACKGROUND`** · **Fail-closed gate** · **PII-free telemetry**.
+
+::: {.notes}
+- Kết thúc Slide 04, chuyển sang Slide 05: quy trình dev thực tế và simulator 0 đồng.
 :::

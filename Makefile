@@ -7,7 +7,7 @@ setup:
 
 capstone:
 	$(PYTHON) -m edge_android.capstone \
-		--run-date 2026-12-20 \
+		--run-date "$$(date -u +%Y-%m-%d)" \
 		--output-dir artifacts/capstone \
 		--report-md reports/latest-release-gate.qmd \
 		--force

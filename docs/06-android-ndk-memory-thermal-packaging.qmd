@@ -1,69 +1,152 @@
 ---
-title: "Module 06 — Android OS, NDK, Thermal & Model Packaging"
-subtitle: "Zero-copy JNI, Native RSS vs JVM Heap, lmkd, Thermal API, chuẩn 16 KB Page Size & Play AI Packs"
+title: "Module 06 — Android OS, NDK, Nhiệt độ & Đóng gói Production"
+subtitle: "Cầu nối Python→Android, Zero-copy JNI, PSS/RSS/lmkd, API 34+ onTrimMemory, 16 KB Page Size, R8 & Play AI Packs"
 ---
 
-> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Module 01, 04–05, Kotlin/C++ cơ bản · **Môi trường** CPU (Python 3.12 + `android/` reference skeleton)
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~3.0 giờ · **Kiến thức tiên quyết** [Module 01](01-mobile-silicon-roofline.qmd), [04](04-android-runtimes-delegation.qmd)–[05](05-slm-prefill-decode-kvcache.qmd) · **Môi trường** CPU + `android/` skeleton · *(Muốn cài máy ảo 0 đồng trước? Xem [Module 09](09-dev-workflow-and-emulators.qmd))* · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Phân biệt rõ **JVM Heap** với **Native RSS/PSS** (và lý do `android:largeHeap="true"` hoàn toàn vô dụng cho model chạy bằng C++).
-- Triển khai đúng mẫu **Zero-copy JNI** bằng `DirectByteBuffer` + `GetDirectBufferAddress`, thực thi **off Main Thread**, và giải phóng handle qua `AutoCloseable`.
-- Thiết kế phản ứng graceful degradation theo **`PowerManager.THERMAL_STATUS_*`** và **`ComponentCallbacks2.onTrimMemory`**.
-- Đảm bảo tuân thủ **luật 16 KB Page Size (Google Play Nov 2025, NDK r27+)**, lọc **`arm64-v8a`**, đóng gói bằng **Play for On-Device AI (AI Packs)**, và tải/kiểm chứng **SHA-256 + Atomic Move** trước khi `mmap`.
+- Đọc hiểu trực tiếp các mẫu **Kotlin + C++20 JNI + Gradle + CMake** ngay trong bài mà không cần nhảy tab qua lại.
+- Phân biệt rạch ròi **JVM Heap**, **Anonymous Dirty RSS**, **File-backed `mmap`**, **`PSS`**, và cơ chế **`lmkd`** (`oom_score_adj`).
+- Áp dụng đúng chuẩn **Android 14/15+**: **`TRIM_MEMORY_BACKGROUND`** (tránh lỗi unload ở `UI_HIDDEN` và hằng deprecated `RUNNING_CRITICAL`), **R8/ProGuard JNI keep rules**, **`16 KB` page size (`onnxruntime-android:1.32.0`, NDK r27+)**, và **`com.android.ai-pack` (Play for On-Device AI)**.
+- Hiểu luồng tải an toàn: **WorkManager / `SHA-256` / `fd.sync()` / `ATOMIC_MOVE`** để tránh crash `SIGBUS` khi rớt mạng.
 :::
 
-## 1. Đặt vấn đề: Vì sao model chạy ngon trên `adb shell` vẫn crash ngoài đời?
+*Cầu nối từ Module 05:* Bạn đã tối ưu được KV-cache và thuật toán. Module này xử lý tầng hệ điều hành Android — nơi các lỗi *ngoài mô hình* (ANR, `lmkd`, R8, 16 KB page size, rớt mạng lúc tải model) xảy ra thường xuyên nhất trên production.
 
-Rất nhiều kỹ sư AI chạy thành công một file `.onnx`/`.gguf` qua binary C++ trong `adb shell`, rồi đưa vào app Kotlin thật và gặp ngay 4 thảm họa production:
+## 1. Từ điển chuyển hệ nhanh: Python / PyTorch ↔ Android
 
-1. **ANR (Application Not Responding):** Gọi `nativeInit()` hay `nativeRun()` trên Main Thread quá 5 giây.
-2. **OOM kill im lặng bởi `lmkd` (không có Java `OutOfMemoryError` stacktrace!):** Runtime C++ và KV-cache ăn native RAM, không đi qua JVM heap — Crashlytics thường không bắt được log Java nào.
-3. **Google Play từ chối upload AAB:** Thư viện `.so` biên dịch bằng NDK cũ chỉ căn chỉnh `4 KB` thay vì **`16 KB` page size** (bắt buộc với app targeting Android 15+ từ tháng 11/2025).
-4. **Hỏng file weights khi rớt mạng:** Tải thẳng vào đường dẫn đích; lần mở sau `mmap()` đọc trúng file cắt cụt ⇒ `SIGBUS` crash app vĩnh viễn cho tới khi user xóa cache!
+Nếu bạn chưa từng mở Android Studio hay viết Kotlin/C++, chỉ cần nhớ 7 phép tương đương sau:
 
-## 2. Bản chất kỹ thuật: Bốn trụ cột Android OS cho On-Device AI
+| Khái niệm Android / Linux | Tương đương dễ nhớ trong Python / PyTorch |
+| --- | --- |
+| **`Main Thread` (UI Thread) & `ANR`** | Giống `asyncio` event loop: nếu chặn >5 giây để load model, UI đơ và OS hiện hộp thoại *App Not Responding* (`ANR`) |
+| **`Gradle` (`build.gradle.kts`)** | Tương đương `pyproject.toml` + `Makefile` (khai báo dependency, SDK, NDK, ABI) |
+| **`NDK` + `CMake`** | Bộ công cụ cross-compile C++ (tương tự build PyTorch C++ extension sang `arm64-v8a`) |
+| **`APK` vs `AAB`** | `.apk` giống file cài trực tiếp lúc dev; `.aab` là gói nộp Google Play để máy chủ tự tách theo máy + **AI Pack** |
+| **`R8 / ProGuard`** | Bộ nén/đổi tên bytecode Java/Kotlin ở bản release — nếu quên giữ tên JNI, bản release crash `UnsatisfiedLinkError` |
+| **`DirectByteBuffer` JNI** | Vùng nhớ C++ cấp ngoài JVM heap (giống buffer chia sẻ `ctypes` / `numpy`), tránh GC copy/pin |
+| **`lmkd` & `oom_score_adj`** | Tiến trình thu hồi RAM của Android: điểm ưu tiên `oom_score_adj` càng cao (app nền `>= 700`, foreground `~0`) càng bị thu hồi sớm |
 
-### 2.1 Kiến trúc ranh giới Kotlin ↔ JNI ↔ OS
+## 2. Bản đồ bộ nhớ 4 GB Android & 4 lỗi production kinh điển
 
 ```{mermaid}
 flowchart TB
-    UI["Kotlin UI / Compose<br/>(Main Thread — KHÔNG block)"] -->|"async submit"| EXEC["Single-Thread Native Executor<br/>(EdgeInferenceEngine : AutoCloseable)"]
-    EXEC -->|"DirectByteBuffer<br/>(zero-copy)"| JNI["C++20 JNI Bridge<br/>GetDirectBufferAddress + bounds check"]
-    JNI --> RT["Inference Runtime (.so)<br/>16 KB aligned · arm64-v8a"]
-    PM["PowerManager Thermal API<br/>+ onTrimMemory()"] -.->|"Giảm threads / unload / cloud fallback"| EXEC
-    PAD["Play AI Pack (on-demand)<br/>≤ 1.5 GB/pack · SHA-256 + ATOMIC_MOVE"] -->|"mmap() clean pages"| RT
+    RAM["Tổng RAM vật lý: 4 GB (Android phổ thông)"]
+    RAM --> OS["OS Kernel · System UI · Camera · App nền<br/>(~2.9 GB)"]
+    RAM --> APP["Ngân sách an toàn của App (~1,126 MiB)"]
+    APP --> JVM["JVM Heap (Kotlin/Compose)<br/>android:largeHeap CHỈ nới ô này!"]
+    APP --> ANON["Anonymous Dirty RSS<br/>KV-cache + scratch + malloc() weights<br/>(KHÔNG reclaim nhanh được)"]
+    APP --> MMAP["File-backed mmap() pages<br/>Weights .litertlm / .pte / .gguf<br/>(OS drop sạch khi thiếu RAM!)"]
 ```
 
-### 2.2 `DirectByteBuffer` Zero-copy JNI & An toàn Native Memory
+- **`RSS` vs `PSS`:** `RSS` là tổng trang RAM vật lý ánh xạ vào tiến trình; **`PSS`** (*Proportional Set Size*) chia đều phần thư viện dùng chung cho các app đang mở nên phản ánh chính xác mức chiếm RAM thực tế.
+- **Tại sao `android:largeHeap="true"` vô dụng cho SLM C++?** Nó chỉ nới giới hạn **JVM Heap**, hoàn toàn không tác động tới tensor C++ hay KV-cache nằm ở **Native RSS**.
+- **Bốn lỗi thường gặp nhất khi đưa model vào app thật:** (1) `ANR` vì load model trên Main Thread; (2) `lmkd` thu hồi tiến trình không để lại stacktrace Java; (3) Google Play từ chối `.aab` vì `.so` căn chỉnh `4 KB` thay vì **`16 KB`**; (4) rớt mạng giữa lúc tải ghi đè file đang `mmap()` gây **`SIGBUS`** (crash mức kernel mà `try/catch` Kotlin không bắt được!).
 
-Trong `jni_bridge.cpp` của repo ([android/app/src/main/cpp/jni_bridge.cpp](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/cpp/jni_bridge.cpp)), ta tránh hoàn toàn `GetFloatArrayElements` (có thể trigger memcpy hoặc pin JVM GC heap). Thay vào đó:
+## 3. Đọc trực tiếp mẫu mã Kotlin / C++20 / Gradle / ProGuard
 
-1. Phía Kotlin cấp phát **DirectByteBuffer** ngoài JVM heap một lần và tái sử dụng (`ByteBuffer.allocateDirect(...).order(ByteOrder.nativeOrder())`).
-2. Phía C++ gọi `env->GetDirectBufferAddress(...)` kèm kiểm tra **`GetDirectBufferCapacity(...) >= required_bytes`** trước khi đọc/ghi.
-3. `NativeSession*` được trả về dưới dạng `jlong handle` và **phải** được giải phóng tường minh trong `close()` (`AutoCloseable`) — **không** trông chờ JVM GC vì GC không thấy hàng trăm MB native memory đằng sau con trỏ 8-byte!
+Tất cả mã nguồn bên dưới nằm trong thư mục `android/` của repo và được kiểm toán tự động bởi **12 kiểm tra** trong `validate_android_skeleton()`.
 
-### 2.3 Bộ nhớ Android: PSS, `file-backed mmap`, `anon RSS` và `lmkd`
+::: {.panel-tabset}
+### Kotlin ↔ JNI (`EdgeInferenceEngine.kt`)
+```kotlin
+// Chạy ngoài Main Thread, cấp phát DirectByteBuffer ngoài JVM heap và match endianness ARM64.
+val inBytes = Math.multiplyExact(inputFloatCount, Float.SIZE_BYTES)
+inputBuffer = ByteBuffer.allocateDirect(inBytes).order(ByteOrder.nativeOrder())
 
-Trên Android, **`lmkd` (Low Memory Killer Daemon)** quyết định giết tiến trình dựa trên mức áp lực RAM toàn hệ thống và điểm ưu tiên `oom_score_adj`. Ba loại bộ nhớ quyết định số phận app của bạn:
+// Defensive copy để tránh caller sửa FloatArray trước khi executor kịp chạy.
+val inputCopy = input.copyOf()
+try {
+    nativeExecutor.execute {
+        // ... ghi vào inputBuffer -> gọi nativeRunZeroCopy(...) -> đọc outputBuffer ...
+    }
+} catch (ex: RejectedExecutionException) {
+    safeInvoke(onResult, Result.failure(ex))
+}
+// Bắt buộc gọi close() (AutoCloseable) vì JVM GC KHÔNG theo dõi hàng trăm MB native RSS.
+```
+*Lưu ý quan trọng:* Ở bản mẫu `EdgeInferenceEngine.kt`, `onResult` chạy trên luồng nền `edge-ai-inference` — khi cập nhật giao diện Compose/View phải đẩy ngược về `Main` thread! *(Việc chép `inputCopy` vào `DirectByteBuffer` là bước chuyển từ `FloatArray` Kotlin; còn qua **ranh giới JNI**, C++ đọc thẳng con trỏ mà không pin/copy mảng trên JVM heap.)*
 
-- **JVM Heap:** Chứa object Kotlin/Compose (cờ `largeHeap="true"` chỉ nới trần JVM Heap, **không giúp gì cho C++ tensor hay KV-cache**).
-- **Anonymous Dirty RSS:** Gồm `baseline app native libs` + `activation scratch` + `KV-cache` (+ `weights` nếu bạn chép bằng `malloc/fread`). Không thể reclaim nhanh nếu thiếu swap.
-- **File-backed `mmap` pages:** Trọng số `.litertlm` / `.pte` / `.gguf` được ánh xạ từ đĩa. Kernel có thể drop sạch các trang chưa dùng khi bị ép RAM, giúp **giảm rủi ro `lmkd` rõ rệt** so với `malloc()`. *(Lưu ý: `total_pss_mib` của chúng ta vẫn tính `0.65 * weight_mib` khi active để giữ biên an toàn bảo thủ.)*
+### C++20 JNI (`jni_bridge.cpp`)
+```cpp
+// Không để std::bad_alloc xuyên qua biên extern "C" của JNI.
+auto* session = new (std::nothrow) NativeSession();
+if (session == nullptr) return 0L;
 
-### 2.4 Bắt buộc cho Google Play 2025–2026: 16 KB Page Size & Play AI Packs
+// Check jobject null TRƯỚC GetDirectBufferAddress để tránh ART CheckJNI abort!
+if (input_direct_buf == nullptr || output_direct_buf == nullptr) return -2;
+auto* in_raw  = env->GetDirectBufferAddress(input_direct_buf);
+auto* out_raw = env->GetDirectBufferAddress(output_direct_buf);
+if (in_raw == nullptr || out_raw == nullptr) return -3;
+if (!IsFloatAligned(in_raw) || !IsFloatAligned(out_raw)) return -4;
+// Stub runtime: dùng std::memmove thay std::memcpy để an toàn nếu buffer overlap.
+std::memmove(out_raw, in_raw, static_cast<std::size_t>(count) * sizeof(float));
+```
 
-1. **16 KB Page Size (Android 15+, deadline 01/11/2025):** Mọi thư viện native `.so` cho kiến trúc 64-bit phải căn chỉnh ELF load segment ở mức `16 KB`. Cách chuẩn: nâng **NDK r27+** và thêm linker flag `-Wl,-z,max-page-size=16384` (xem [CMakeLists.txt](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/cpp/CMakeLists.txt)).
-2. **ABI filtering:** Chỉ ship **`arm64-v8a`** trên production app để cắt đôi kích thước native `.so` (tránh gánh `armeabi-v7a` hay `x86_64`).
-3. **Play for On-Device AI (PODAI / AI Packs):** Tích hợp trực tiếp vào Android App Bundle (`.aab`), hỗ trợ `install-time`, `fast-follow`, và `on-demand` (xem [ai-model-pack/build.gradle.kts](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/ai-model-pack/build.gradle.kts)). Giới hạn chính thức: **tối đa `1.5 GB` (compressed download) mỗi AI pack** và **`4 GB` tổng app version** — lại còn miễn phí CDN và hỗ trợ delta patching + device targeting theo SoC/RAM!
+### Thermal & API 34+ (`ThermalMemoryGuard.kt`)
+```kotlin
+fun register() {
+    if (!registered.compareAndSet(false, true)) return
+    application.registerComponentCallbacks(this) // Bắt buộc đăng ký để nhận onTrimMemory!
+    powerManager.addThermalStatusListener(thermalListener)
+    // Kiểm tra ngay nhiệt độ ban đầu, không chỉ đợi callback thay đổi.
+    if (powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) {
+        onUnloadModelRequested()
+    }
+}
+override fun onTrimMemory(level: Int) {
+    // KHÔNG unload ở TRIM_MEMORY_UI_HIDDEN (20) vì fired mỗi lần user tạm chuyển app!
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        onUnloadModelRequested()
+        return
+    }
+    // TRIM_MEMORY_RUNNING_CRITICAL (15) đã deprecated và ngừng phát trên Android 14+ (API 34+).
+    @Suppress("DEPRECATION")
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        onUnloadModelRequested()
+    }
+}
+```
 
-::: {.callout-warning}
-## Bẫy `onTrimMemory` & Atomic Delivery
-1. **Đừng tải weights trực tiếp vào `model.onnx`:** Luôn stream ra file tạm `.model.tmp`, gọi `output.fd.sync()`, đối chiếu **`SHA-256`**, rồi mới dùng `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` (xem [ModelDeliveryManager.kt](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/java/dev/tuandung222/edgeai/ModelDeliveryManager.kt)).
-2. **Không quên đăng ký `ThermalStatusListener` & `ComponentCallbacks2`:** Khi hệ điều hành báo `THERMAL_STATUS_CRITICAL` hoặc `TRIM_MEMORY_RUNNING_CRITICAL`, phải **unload session** ngay để giữ app không bị `lmkd` kết liễu.
+### R8 + AI Pack + 16 KB (`proguard-rules.pro` & Gradle)
+```kotlin
+// android/ai-model-pack/build.gradle.kts — plugin Play for On-Device AI (PODAI):
+plugins { id("com.android.ai-pack") }
+aiPack {
+    packName = "ai-model-pack"
+    dynamicDelivery { deliveryType = "on-demand" } // Tối đa 1.5 GB compressed / pack
+}
+// android/app/build.gradle.kts — giữ 16 KB alignment & tách ABI debug/release:
+implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0") // >= 1.22 cho 16 KB!
+implementation("com.google.android.play:ai-delivery:0.2.0-beta01")
+```
+```proguard
+# android/app/proguard-rules.pro — bắt buộc khi bật R8 (isMinifyEnabled = true)!
+-keepclasseswithmembernames class * { native <methods>; }
+-keep class dev.tuandung222.edgeai.EdgeInferenceEngine { native <methods>; }
+```
 :::
 
-## 3. Thực hành chạy thật: Mô phỏng ngân sách RAM, Thermal Policy & Kiểm toán `android/`
+### Bổ sung thực chiến cấp production (ít tài liệu nhập môn nhắc tới)
+
+::: {.callout-warning}
+## Bốn bẫy Android 14/15+ dễ làm sập bản Release
+1. **Quên `proguard-rules.pro` khi bật R8:** Bản `debug` chạy tốt, nhưng bản `release` bị R8 đổi tên method `native` gây crash **`UnsatisfiedLinkError`** ngay khi khởi tạo engine.
+2. **Dùng `onnxruntime-android:1.20.0` cũ:** Gói `1.20.0` chứa `.so` căn chỉnh `4 KB` — bị Google Play từ chối cho app Android 15+. Luôn dùng **`>= 1.22` (khuyến nghị `1.32.0`)**.
+3. **Unload nhầm ở `TRIM_MEMORY_UI_HIDDEN (20)`:** Điều kiện sai `level >= TRIM_MEMORY_RUNNING_CRITICAL (15)` sẽ giải phóng toàn bộ model mỗi khi người dùng chỉ tạm chuyển qua ứng dụng khác!
+4. **Hardcode `#define PAGE_SIZE 4096` trong C/C++:** Luôn truy vấn động qua **`sysconf(_SC_PAGESIZE)`** lúc chạy.
+:::
+
+- **`AHardwareBuffer` zero-copy:** Với bài toán Camera2/Video → GPU/NPU, dùng `AHardwareBuffer` để truyền thẳng frame ảnh qua GPU/NPU mà không đọc ngược về CPU.
+- **Tải nền model 500 MB–1.5 GB:** Dùng **`WorkManager`** với ràng buộc `requiresStorageNotLow` và `setRequiredNetworkType(UNMETERED)` (hoặc cho phép user opt-in mạng di động) thay vì coroutine gắn vòng đời Activity; luôn ghi vào file tạm (`Files.createTempFile`), `fd.sync()`, kiểm chứng **`SHA-256`**, rồi mới `Files.move(..., ATOMIC_MOVE)` (có fallback khi FUSE không hỗ trợ).
+- **Quản lý `buildTypes`:** `release` chỉ ship **`arm64-v8a`** (bật R8 + `useLegacyPackaging = false`); `debug` mở thêm **`x86_64`** để lập trình viên chạy máy ảo PC Intel/AMD dễ dàng. *(Lưu ý: `onnxruntime-android:1.20.0` cũ dùng `.so` căn chỉnh `4 KB` — đã gây lỗi Google Play; luôn dùng **`1.32.0` (`>= 1.22`)**.)*
+
+## 4. Thực hành chạy thật: Ngân sách RAM, Chính sách nhiệt & 12-check Audit
+
+**Để ý điều gì trước khi chạy:** So sánh `anon_rss_mib` và `total_pss_mib` khi bật/tắt `mmap` (giả định `weight_residency_ratio = 0.85` khi decode hoạt động liên tục chạm hầu hết các layer).
 
 ```{python}
 from edge_android.android_guard import (
@@ -74,34 +157,39 @@ from edge_android.android_guard import (
 from edge_android.paths import get_android_dir
 from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
-print("Memory Budget comparison: mmap=True vs mmap=False (Qwen2.5-1.5B, INT4 g=64, S=2048):")
+print("Qwen2.5-1.5B (INT4 g=64, S=2048, residency=0.85):")
+print(f"{'Device':<22} {'mmap':<5} {'Anon(MiB)':>9} {'File(MiB)':>9} {'PSS/Budget':>15}  Risk")
+print("-" * 76)
 for dev_id, dev in DEVICE_PROFILES.items():
     for use_mmap in (True, False):
         r = evaluate_android_memory_budget(
             SMOL_MODEL_SPECS["Qwen2.5-1.5B"], dev, seq_len=2048, use_mmap=use_mmap
         )
         print(
-            f"  {dev_id:<22} mmap={str(use_mmap):<5} | anon={r['anon_rss_mib']:>6.1f} MiB "
-            f"| file={r['file_mmap_mib']:>5.1f} | PSS={r['total_pss_mib']:>6.1f}/{r['budget_mib']:.0f} "
-            f"({r['utilization_pct']:>5.1f}%) -> {r['lmkd_risk']}"
+            f"{dev_id:<22} {str(use_mmap):<5} {r['anon_rss_mib']:>9.1f} "
+            f"{r['file_mmap_mib']:>9.1f} {r['total_pss_mib']:>6.1f}/{r['budget_mib']:<6.0f} "
+            f" {r['lmkd_risk']}"
         )
 
-print("\nThermal degradation policy (PowerManager.THERMAL_STATUS_*):")
-for status in range(5):
-    print(f"  {decide_thermal_action(status)}")
+print("\nThermal degradation policy (PowerManager.THERMAL_STATUS 0..6):")
+print(f"{'Code':>4} {'Status':<11} {'Threads':>7} {'MaxTok':>6}  Route")
+print("-" * 58)
+for status in range(7):
+    act = decide_thermal_action(status)
+    print(
+        f"{act['thermal_status']:>4} {act['status_name']:<11} "
+        f"{act['max_threads']:>7} {act['max_new_tokens']:>6}  {act['route']}"
+    )
 
-print("\nAndroid Reference Skeleton Audit:")
 audit = validate_android_skeleton(get_android_dir())
-print(f"  Passed: {audit['passed_count']}/{audit['total_checks']} (all_passed={audit['all_passed']})")
-for k, v in audit["checks"].items():
-    print(f"    [{'PASS' if v else 'FAIL'}] {k}")
+print(f"\nAndroid Skeleton Audit: {audit['passed_count']}/{audit['total_checks']} PASS")
+for k, ok in audit["checks"].items():
+    print(f"  [{'PASS' if ok else 'FAIL'}] {k}")
 ```
 
-Nhìn ngay sự khác biệt sinh tử giữa `mmap=True` và `mmap=False` cho `Qwen2.5-1.5B` trên máy **`android_low_4gb`**:
-- Với `mmap=True`: `anon_rss = 332.0 MiB`, `total_pss = 840.4 MiB / 1126.0 MiB (74.6%)` → **`WARN`** (còn cửa chạy ở context ngắn hơn hoặc giảm threads).
-- Với `mmap=False`: toàn bộ `782.1 MiB` weights nhảy sang `anon_rss = 1114.1 MiB (98.9%)` → **`HIGH_OOM_RISK`** (gần như chắc chắn bị `lmkd` kill khi user bật thêm camera hoặc bàn phím!).
-
-### Trực quan hóa mức tiêu thụ ngân sách RAM trên 3 phân khúc Android
+**Rút ra gì?**
+- Trên máy **`android_low_4gb`**, `mmap=True` giữ **`anon_rss = 332.0 MiB`** và `PSS = 996.8 MiB (88.5%, WARN)`, còn `mmap=False` đẩy toàn bộ trọng số vào anonymous heap (`1,114.1 MiB`, **`98.9%, HIGH_OOM_RISK`**).
+- **Toàn bộ `12/12` kiểm tra** trên thư mục `android/` đều đạt (`PASS`), bao gồm cả R8 JNI keep rules, `onnxruntime-android:1.32.0`, `com.android.ai-pack`, `TRIM_MEMORY_BACKGROUND`, và `edge_cli_smoke.cpp`.
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -111,51 +199,58 @@ from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
 models = ["SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B", "Qwen2.5-1.5B", "SmolLM2-1.7B"]
 dev = DEVICE_PROFILES["android_low_4gb"]
-pss_mmap = [evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=True)["total_pss_mib"] for m in models]
-pss_nommap = [evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=False)["total_pss_mib"] for m in models]
+pss_mmap = [
+    evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=True)["total_pss_mib"]
+    for m in models
+]
+pss_nommap = [
+    evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=False)["total_pss_mib"]
+    for m in models
+]
 
 x = np.arange(len(models))
 w = 0.36
 fig, ax = plt.subplots(figsize=(8.2, 4.2))
-ax.bar(x - w/2, pss_mmap, width=w, label="mmap=True (file-backed)", color="#1b9e77")
-ax.bar(x + w/2, pss_nommap, width=w, label="mmap=False (anon heap)", color="#d95f02")
-ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.8, label=f"Safe budget ({dev.app_safe_budget_mib:.0f} MiB)")
+ax.bar(x - w / 2, pss_mmap, width=w, label="mmap=True (residency 0.85)", color="#1b9e77")
+ax.bar(x + w / 2, pss_nommap, width=w, label="mmap=False (anon heap)", color="#d95f02")
+ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.8, label="Ngân sách an toàn (1,126 MiB)")
 ax.set_xticks(x)
-ax.set_xticklabels(models, rotation=15)
+ax.set_xticklabels(models, rotation=12)
 ax.set_ylabel("Estimated Total PSS (MiB)")
-ax.set_title("Áp lực RAM trên Android Low 4 GiB (INT4 g=64, KV FP16, S=2048)")
-ax.legend()
+ax.set_title("Áp lực RAM trên Android Low 4 GB (INT4 g=64, KV FP16, S=2048)")
+ax.legend(fontsize=8.2)
 ax.grid(axis="y", alpha=0.25)
 fig.tight_layout()
 plt.show()
 ```
 
-### Đọc nhanh Android Reference Skeleton của repo
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 06)
+1. **Không bao giờ chạy model trên Main Thread** và **không trông chờ JVM GC** dọn bộ nhớ C++.
+2. **Dùng `mmap()` + `TRIM_MEMORY_BACKGROUND`** (không unload khi `UI_HIDDEN`; tránh `RUNNING_CRITICAL` đã deprecated ở API 34+).
+3. **16 KB compliance trọn gói:** NDK r27+, `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `max-page-size=16384`, `useLegacyPackaging = false`, và **`onnxruntime-android >= 1.22` (`1.32.0`)**.
+4. **Luôn giữ `proguard-rules.pro` cho JNI** nếu bật R8 ở bản release.
+5. **Tải model an toàn:** temp file → `fd.sync()` → `SHA-256` → `ATOMIC_MOVE`.
+:::
 
-- [`android/app/build.gradle.kts`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/build.gradle.kts) — NDK r27, `targetSdk = 35`, `abiFilters = arm64-v8a`, liên kết `:ai-model-pack`.
-- [`android/app/src/main/cpp/CMakeLists.txt`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/cpp/CMakeLists.txt) — `-Wl,-z,max-page-size=16384`.
-- [`android/app/src/main/java/dev/tuandung222/edgeai/EdgeInferenceEngine.kt`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/java/dev/tuandung222/edgeai/EdgeInferenceEngine.kt) — executor đơn luồng, `DirectByteBuffer`, `AutoCloseable`.
-- [`android/app/src/main/java/dev/tuandung222/edgeai/ThermalMemoryGuard.kt`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/java/dev/tuandung222/edgeai/ThermalMemoryGuard.kt) — listener nhiệt độ & `onTrimMemory`.
-- [`android/app/src/main/java/dev/tuandung222/edgeai/ModelDeliveryManager.kt`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/blob/main/android/app/src/main/java/dev/tuandung222/edgeai/ModelDeliveryManager.kt) — SHA-256 + `fd.sync()` + `ATOMIC_MOVE`.
+## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
 
-## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
-
-1. **Chẩn đoán sự cố:** App của bạn crash trên Pixel Android 15 (16 KB kernel) ngay khi `System.loadLibrary("edge_ai_jni")` kèm lỗi không căn chỉnh ELF segment. Lệnh kiểm tra và cờ biên dịch nào khắc phục triệt để?
-2. **Thiết kế JNI:** Tại sao `EdgeInferenceEngine` dùng `Executors.newSingleThreadExecutor` thay vì gọi đồng thời từ nhiều Kotlin coroutines trên `Dispatchers.IO`?
-3. **Dung lượng AI Pack:** Bạn muốn ship model `SmolLM2-1.7B` dạng `INT4 g=64` (`867.1 MiB`). Có đặt vừa trong **1 Play AI Pack (`on-demand`)** không? Nên xử lý thế nào cho user máy `4 GiB`?
+1. **Chẩn đoán sự cố (Concept check):** App của bạn chạy tốt ở bản `debug` nhưng vừa xuất bản `release` (có bật R8) thì crash ngay lúc gọi `nativeCreateHandle` với lỗi `UnsatisfiedLinkError`. Nguyên nhân và cách sửa?
+2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 4, thử đổi `weight_residency_ratio=0.95` cho `Qwen2.5-1.5B` trên máy `android_low_4gb`. Rủi ro `lmkd` chuyển từ `WARN` sang trạng thái nào?
+3. **Thiết kế đóng gói:** Bạn muốn phân phối `SmolLM2-1.7B` (`INT4 g=64`, `867.1 MiB`). Làm sao tận dụng **Play for On-Device AI (`com.android.ai-pack`)** để không ép người dùng máy `4 GB RAM` tải về mô hình quá khổ?
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. Kiểm tra bằng Android Studio **APK Analyzer** hoặc script `check_elf_alignment.sh`; biên dịch lại bằng **NDK r27+** với cờ linker **`-Wl,-z,max-page-size=16384`** và cập nhật mọi prebuilt `.so` bên thứ ba.
-2. Phần lớn native session (`ORT`/`LiteRT`/`KV-cache`) **không thread-safe** khi chạy song song trên cùng một handle. Một executor đơn luồng đảm bảo tuần tự hóa truy cập `DirectByteBuffer` và giải phóng `NativeSession` mà không gây race condition/use-after-free.
-3. Vừa khít về giới hạn tải (`867.1 MiB < 1.5 GB`), **nhưng** về RAM thì máy `4 GiB` có nguy cơ `HIGH_OOM_RISK` (nhất là với `KV-cache` dài). Giải pháp chuẩn: dùng **device targeting** của Play AI Packs để giao `SmolLM2-360M` hoặc `Qwen2.5-0.5B` cho máy 4 GiB, còn `1.7B` chỉ giao cho máy >= 8 GiB RAM (hoặc hybrid cloud fallback).
+1. R8 đã đổi tên hoặc loại bỏ method `native` trong `EdgeInferenceEngine`. Cách sửa: thêm `-keepclasseswithmembernames class * { native <methods>; }` trong `proguard-rules.pro` và kiểm thử lại bản release minify trước khi phát hành.
+2. Tại `residency=0.95`, `PSS = 332.0 + 0.95 × 782.1 = 1,075.0 MiB / 1,126 MiB (95.5%)` ⇒ chuyển thẳng sang **`HIGH_OOM_RISK`**.
+3. Dùng **device targeting** của Play AI Packs (`on-demand`, dưới ngưỡng `1.5 GB`/pack): giao `SmolLM2-360M` hoặc `Qwen2.5-0.5B` cho máy `4 GB RAM`, chỉ giao `1.7B` cho máy `>= 8 GB RAM`.
 </details>
 
-## 5. Tài liệu tham khảo
+**Bước tiếp theo:** Tiếp tục sang **[Module 07 — Benchmark, Hồi quy Chất lượng & Telemetry](07-benchmarking-quality-telemetry.qmd)** (hoặc mở **[Module 09](09-dev-workflow-and-emulators.qmd)** để chạy thật binary `edge_cli_smoke` trên Emulator 16 KB!).
 
-- Android Developers — *Support 16 KB Page Sizes* (Google Play requirement, NDK r27+).
-- Android Developers — *Play for On-Device AI (AI Packs & Device Targeting)*.
-- Android Developers — *Thermal API (`PowerManager.OnThermalStatusChangedListener`)* & *Low Memory Killer Daemon (`lmkd`)*.
-- Android Developers — *JNI Tips* (`GetDirectBufferAddress`, local/global references).
-- POSIX `rename(2)` & Linux `mmap(2)` documentation.
+## 6. Tài liệu tham khảo
+
+- Android Developers — *Support 16 KB Page Sizes*, *Play for On-Device AI (`com.android.ai-pack`)*, *Thermal API*, *`ComponentCallbacks2` (`onTrimMemory`)*, *JNI Tips*, & *`lmkd`*.
+- Microsoft ONNX Runtime — *`onnxruntime-android:1.32.0` Maven Central (16 KB page-size aligned ARM64 native libraries)*.
+- POSIX `rename(2)`, `fsync(2)` & Linux `mmap(2)` documentation.

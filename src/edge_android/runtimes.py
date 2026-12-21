@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+VALID_MODALITIES = {"slm", "llm", "vision", "audio", "encoder"}
+
 DEPRECATED_RUNTIMES: dict[str, str] = {
     "NNAPI": (
         "Officially deprecated since Android 15 (API 35). Do not use NnApiDelegate for new "
@@ -25,7 +27,9 @@ RUNTIME_CATALOG: list[dict[str, str]] = [
         "name": "LiteRT / LiteRT-LM",
         "format": ".tflite / .litertlm",
         "backends": "CPU (XNNPACK), GPU, NPU (CompiledModel / vendor delegates)",
-        "strengths": "Turn-key Google AI Edge stack, LLGuidance constrained decoding, ModelSync.",
+        "strengths": (
+            "Turn-key Google AI Edge stack, LLGuidance constrained decoding, ModelSync, MTP."
+        ),
         "watchouts": "Verify operator coverage on non-flagship SoCs before shipping NPU path.",
     },
     {
@@ -69,10 +73,14 @@ def recommend_runtime(
     custom_pytorch_ops: bool = False,
 ) -> dict[str, str]:
     """Return a structured runtime recommendation based on deployment constraints."""
-    mod = modality.lower()
-    fleet = target_fleet.lower()
+    mod = modality.lower().strip()
+    if mod not in VALID_MODALITIES:
+        raise ValueError(
+            f"Unsupported modality '{modality}'. Expected one of: {sorted(VALID_MODALITIES)}"
+        )
+    fleet = target_fleet.lower().strip()
 
-    if mod == "slm":
+    if mod in {"slm", "llm"}:
         if apk_size_strict and fleet == "flagship":
             return {
                 "primary": "Android AICore (Gemini Nano)",
@@ -111,7 +119,7 @@ def recommend_runtime(
             "reason": "Strong Android integration across CPU/GPU/NPU with differential updates.",
         }
 
-    # Vision / Audio / Encoder / Tabular
+    # Vision / Audio / Encoder
     if custom_pytorch_ops:
         return {
             "primary": "ExecuTorch 1.0",
@@ -136,10 +144,16 @@ def benchmark_ort_thread_scaling(
     sample_input: np.ndarray,
     thread_counts: tuple[int, ...] = (1, 2, 4, 8),
     enable_cpu_mem_arena: bool = True,
+    allow_spinning: bool = False,
     warmup: int = 5,
     runs: int = 25,
 ) -> list[dict[str, float | int | bool]]:
     """Measure ORT CPU latency across intra-op thread counts to spot oversubscription."""
+    if runs <= 0:
+        raise ValueError("runs must be positive")
+    if not thread_counts or any(t <= 0 for t in thread_counts):
+        raise ValueError("thread_counts must contain positive integers")
+
     rows: list[dict[str, float | int | bool]] = []
     for threads in thread_counts:
         opts = ort.SessionOptions()
@@ -147,6 +161,9 @@ def benchmark_ort_thread_scaling(
         opts.inter_op_num_threads = 1
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         opts.enable_cpu_mem_arena = enable_cpu_mem_arena
+        opts.add_session_config_entry(
+            "session.intra_op.allow_spinning", "1" if allow_spinning else "0"
+        )
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
         sess = ort.InferenceSession(

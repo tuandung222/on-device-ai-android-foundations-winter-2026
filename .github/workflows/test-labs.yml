@@ -11,6 +11,7 @@ permissions:
 jobs:
   test-and-labs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,7 +22,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --frozen
 
       - name: Run pytest suite
         env:
@@ -38,7 +39,7 @@ jobs:
       - name: Verify Edge Capstone CLI end-to-end
         run: |
           uv run python -m edge_android.capstone \
-            --run-date 2026-12-20 \
+            --run-date "$(date -u +%Y-%m-%d)" \
             --output-dir artifacts/ci-capstone \
             --report-md artifacts/ci-capstone/report.qmd \
             --force

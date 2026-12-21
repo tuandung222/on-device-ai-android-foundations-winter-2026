@@ -1,82 +1,114 @@
 ---
 title: "Module 04 — Android Runtimes & Delegation Landscape (2026)"
-subtitle: "Cảnh báo NNAPI deprecated, so sánh LiteRT-LM, ExecuTorch 1.0, ORT GenAI, llama.cpp, AICore & bẫy threading"
+subtitle: "Cảnh báo NNAPI deprecated, so sánh 5 runtime, code tích hợp Kotlin/C++, kích thước APK & bẫy threading"
 ---
 
-> **Trình độ** trung cấp · **Thời lượng** ~2.0 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Module 01–03 · **Môi trường** CPU (Python 3.12, `onnxruntime`)
+> **Trình độ** trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 01](01-mobile-silicon-roofline.qmd)–[03](03-quantization-engineering.qmd) · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Tránh các API đã lỗi thời hoặc chuyển sang bảo trì (**NNAPI deprecated từ Android 15**, **MediaPipe LLM Inference API ở chế độ maintenance-only**).
-- Lựa chọn đúng hệ sinh thái runtime theo bài toán: **LiteRT / LiteRT-LM**, **ExecuTorch 1.0**, **ONNX Runtime / ORT GenAI**, **llama.cpp / GGUF**, hoặc **Android AICore (Gemini Nano)**.
-- Đo đạc thực nghiệm **thread scaling (`1, 2, 4, 8` threads)** trên `onnxruntime` để nhận diện hiện tượng **thread oversubscription** và cách chọn số luồng an toàn trên CPU big.LITTLE.
+- Hiểu rõ vai trò của **Runtime** vs **Delegate / Execution Provider (EP)** và ánh xạ các khái niệm phân phối Android (`AAR`, `Maven Central`, `Google Maven`) sang thế giới Python (`whl`, `PyPI`).
+- Tránh các API đã ngừng hỗ trợ hoặc chuyển sang bảo trì (**Android NNAPI deprecated từ API 35**, **MediaPipe LLM Inference API ở chế độ maintenance-only**).
+- Lựa chọn đúng trong **5 hệ sinh thái 2026**: **LiteRT / LiteRT-LM**, **ExecuTorch 1.0**, **ONNX Runtime / ORT GenAI**, **`llama.cpp` / GGUF**, và **Android AICore**.
+- Hiểu tác động **kích thước `.so` lên APK**, **selective operator stripping**, **Memory Arena**, và thực nghiệm **thread oversubscription** (`median` & `p95`).
 :::
 
-## 1. Đặt vấn đề: Chọn sai runtime tốn nhiều tháng hơn chọn sai model
+*Cầu nối từ Module 03:* Bạn đã biết cách tối ưu đồ thị và lượng tử hóa trọng số. Giờ là lúc chọn phần mềm thực thi (*runtime*) phù hợp trên điện thoại Android để không mất nhiều tháng vì chọn nhầm API lỗi thời.
 
-Hệ sinh thái on-device Android thay đổi rất nhanh giai đoạn 2024–2026. Một hướng dẫn cũ trên blog có thể đẩy team bạn vào thẳng hai hố sâu:
+## 1. Hiểu đúng nền tảng: Runtime, Delegate/EP & Hệ sinh thái Android
 
-1. Dựa vào **`NnApiDelegate`** — vốn đã bị Google chính thức **deprecated từ Android 15 (API 35)** vì phân mảnh driver vendor.
-2. Xây tính năng SLM mới trên **`MediaPipe tasks-genai`**, trong khi Google AI Edge đã chuyển hướng phát triển chủ lực sang **LiteRT-LM**.
+Nếu bạn quen Python/PyTorch, hãy dùng bảng ánh xạ 4 dòng dưới đây:
 
-Bài học này đóng vai bản đồ quyết định kỹ thuật cập nhật đến 2026 để bạn chọn đúng công cụ ngay từ ngày đầu.
+| Thế giới Android / Mobile ML | Tương đương trong Python / Server |
+| --- | --- |
+| **Runtime** (`LiteRT`, `ExecuTorch`, `ORT`) | Bộ điều phối đồ thị (tổng thầu đọc file model, quản lý bộ nhớ & lịch chạy) |
+| **Delegate / Execution Provider (EP)** | Đội thợ phần cứng (`XNNPACK`/`MLAS` cho CPU, `Vulkan`/`OpenCL` cho GPU, `QNN` cho NPU) |
+| **`.aar` package** | Gói `.whl` chứa cả API Kotlin lẫn thư viện C++ biên dịch sẵn (`.so`) |
+| **`Maven Central` / `Google Maven`** | `PyPI` (lưu ý `litertlm-android` nằm ở **`google()`**, còn `executorch` / `onnxruntime` ở `mavenCentral()`) |
 
-## 2. Bản chất kỹ thuật: 5 hệ sinh thái runtime chính trên Android
+*(Lưu ý viết tắt: `XNNPACK` là thư viện micro-kernel CPU mã nguồn mở của Google; `MLAS` là kernel CPU của Microsoft ONNX Runtime; `KleidiAI` là bộ micro-kernel Armv9 tối ưu cho NEON / `i8mm` / SME2; `API 35` tương ứng Android 15.)*
 
 ::: {.callout-warning}
 ## Cảnh báo deprecation bắt buộc (Android 15+)
-- **Android NNAPI (NDK/C API):** Đã **chính thức deprecated từ Android 15 (API 35)**. Không dùng `NnApiDelegate` cho dự án mới. Đường chuyển dịch chính thức: **LiteRT `CompiledModel` API** (vendor delegates trực tiếp như Qualcomm QNN, MediaTek) hoặc **ExecuTorch 1.0**.
-- **MediaPipe LLM Inference API (`com.google.mediapipe:tasks-genai`):** Chỉ ở chế độ **maintenance-only**; Google chuyển phát triển tính năng SLM mới sang **LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android`)**.
+- **Android NNAPI (NDK/C API):** Chính thức **deprecated từ Android 15 (API 35)** do phân mảnh driver giữa các hãng SoC. **Không** dùng `NnApiDelegate` cho dự án mới; lộ trình chuyển đổi chính thức là **LiteRT `CompiledModel` API** (kết nối trực tiếp vendor delegates như Qualcomm QNN, MediaTek) hoặc **ExecuTorch 1.0**.
+- **MediaPipe LLM Inference API (`com.google.mediapipe:tasks-genai`):** Chỉ còn ở chế độ **maintenance-only**. Các tính năng SLM mới của Google AI Edge tập trung vào **LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android`)**.
 :::
 
-### 2.1 Sơ đồ chọn runtime theo bài toán
+## 2. So sánh 5 hệ sinh thái Runtime Android (2026)
 
 ```{mermaid}
 flowchart TD
-    START["Cần triển khai model lên Android"] --> Q1{"Loại model?"}
-    Q1 -->|"SLM (135M – 4B)"| Q2{"Dùng được model hệ thống<br/>không cần custom weights?"}
-    Q2 -->|"Có (chỉ Flagship hỗ trợ)"| AIC["Android AICore<br/>(Gemini Nano, 0 MB download)"]
-    Q2 -->|"Không (cần custom/đa thiết bị)"| Q3{"Ưu tiên số 1?"}
-    Q3 -->|"JSON / Constrained + NPU/GPU"| LTLM["LiteRT-LM (.litertlm)<br/>LLGuidance · ModelSync · MTP"]
-    Q3 -->|"PyTorch custom ops / QNN"| ET["ExecuTorch 1.0 (.pte)<br/>XNNPACK+KleidiAI · QNN"]
-    Q3 -->|"Đa nền tảng CPU/Vulkan đơn giản"| LCPP["llama.cpp (.gguf)<br/>NEON/KleidiAI · Vulkan"]
-    Q1 -->|"Vision / Audio / Encoder"| Q4{"Gốc model & APK budget?"}
+    START["Triển khai model lên Android"] --> Q1{"Loại mô hình?"}
+    Q1 -->|"SLM (135M - 4B)"| Q2{"Dùng model hệ thống,<br/>không cần fine-tune riêng?"}
+    Q2 -->|"Có (Flagship hỗ trợ)"| AIC["Android AICore<br/>(Gemini Nano, 0 MB tải thêm)"]
+    Q2 -->|"Không (custom / đa thiết bị)"| Q3{"Ưu tiên số 1?"}
+    Q3 -->|"JSON schema + CPU/GPU/NPU"| LTLM["LiteRT-LM (.litertlm)<br/>LLGuidance · ModelSync · MTP"]
+    Q3 -->|"PyTorch custom / QNN"| ET["ExecuTorch 1.0 (.pte)<br/>XNNPACK+KleidiAI · QNN"]
+    Q3 -->|"CPU/Vulkan đa nền tảng gọn"| LCPP["llama.cpp (.gguf)<br/>NEON/KleidiAI · Vulkan"]
+    Q1 -->|"Vision / Audio / Encoder"| Q4{"Gốc model & giới hạn APK?"}
     Q4 -->|"APK rất chặt"| LIRT["LiteRT CompiledModel (.tflite)"]
     Q4 -->|"PyTorch-native"| ET
     Q4 -->|"Đa framework + CI chuẩn"| ORT["ONNX Runtime (.onnx)"]
 ```
 
-### 2.2 So sánh chuyên sâu 5 runtime (2026)
-
-| Runtime | Định dạng | Backends / Acceleration | Thế mạnh cốt lõi | Rủi ro cần canh chừng |
+| Runtime | Định dạng | Backends / Acceleration | Thế mạnh cốt lõi | Lưu ý dung lượng `.so` & rủi ro |
 | --- | --- | --- | --- | --- |
-| **LiteRT / LiteRT-LM** | `.tflite` / `.litertlm` | CPU (XNNPACK), GPU, NPU (`CompiledModel`) | API Kotlin gọn, **LLGuidance** (constrained JSON), **ModelSync** (delta update), hỗ trợ MTP | Kiểm tra phủ operator trên SoC tầm trung trước khi bật đường NPU |
-| **ExecuTorch 1.0** | `.pte` | XNNPACK (+ Arm **KleidiAI / SME2**), **Qualcomm QNN** | Lower trực tiếp từ `torch.export`, AAR trên Maven Central (`org.pytorch:executorch-android`) | Đòi hỏi static shapes & partition cẩn thận để tránh CPU islands |
-| **ONNX Runtime / ORT GenAI** | `.onnx` | CPU (MLAS / XNNPACK), QNN EP | IR đa framework, công cụ QDQ INT8 trưởng thành, rất dễ test parity trên desktop CI | Binary nặng nếu link đủ EP; nên strip operator khi APK chặt |
-| **llama.cpp / GGUF** | `.gguf` | CPU (NEON / **KleidiAI**), Vulkan GPU | Tích hợp C++ JNI gọn nhẹ, hệ sinh thái lượng tử hóa GGUF phong phú (`Q4_K_M`, `Q4_0`) | Chạy CPU dài dễ gây nóng máy hơn NPU tinh chỉnh riêng |
-| **Android AICore** | System-managed | Dịch vụ OS & NPU dùng chung | Không tốn dung lượng tải model trong app, chia sẻ trọng số ở tầng hệ điều hành | Chỉ hỗ trợ thiết bị tương thích; không ship được trọng số fine-tune riêng |
+| **LiteRT / LiteRT-LM** | `.tflite` / `.litertlm` | CPU (`XNNPACK`), GPU, NPU (`CompiledModel`) | API Kotlin gọn, **LLGuidance** (ép JSON), **ModelSync** (delta update), **Multi-Token Prediction (MTP)** | Kho repo `google()`. Kiểm tra operator coverage trên SoC tầm trung trước khi bật nhánh NPU |
+| **ExecuTorch 1.0** | `.pte` | `XNNPACK` (+ **KleidiAI**), **Qualcomm QNN** | Lower trực tiếp từ `torch.export`, AAR trên Maven Central (`executorch-android`) | Đòi hỏi static shapes; có thể build selective ops để giảm kích thước `.so` |
+| **ONNX Runtime / ORT GenAI** | `.onnx` | CPU (`MLAS` / `XNNPACK`), `QNN EP` | IR đa framework, QDQ INT8 trưởng thành, CI parity nhanh | Bản full `.so` khá nặng (`~15–30 MB` ARM64); cần **strip operators** nếu APK chặt |
+| **`llama.cpp` / GGUF** | `.gguf` | CPU (NEON / **KleidiAI**), Vulkan GPU | Tích hợp C++ JNI rất gọn, cộng đồng lượng tử hóa GGUF lớn (`Q4_K_M`, `Q4_0`) | Chạy CPU dài dễ gây hạ xung do nhiệt hơn nhánh NPU đã tinh chỉnh |
+| **Android AICore** | System-managed | Dịch vụ OS & NPU dùng chung | **0 MB** tải model cho app, chia sẻ trọng số ở tầng hệ điều hành | Chỉ hỗ trợ một số dòng flagship; không nạp được trọng số fine-tune riêng |
 
-### 2.3 Giải phẫu kiến trúc Executor: CPU Threads & Memory Arena
+### 2.1 Ví dụ tích hợp tối thiểu (Python vs Kotlin trên Android)
 
-Ngay cả khi chạy trên CPU (ví dụ `XNNPACK` hoặc `MLAS`), **nhiều thread hơn không phải lúc nào cũng nhanh hơn**. Lý do nằm ở hai yếu tố:
+So với `ort.InferenceSession` trong Python, trên Android bạn phải chỉ định rõ **đường dẫn file local** và **chạy ngoài Main Thread**:
 
-1. **Chi phí đồng bộ barrier (futex/spin-wait):** Với mạng nhỏ hoặc layer có chiều nhỏ, thời gian đánh thức 8 worker threads vượt xa thời gian tính ma trận thật.
-2. **Kiến trúc bất đối xứng big.LITTLE trên Android:** Nếu bạn đặt `intra_op_num_threads = 8` trên SoC `1 Prime + 3 Big + 4 Little`, một luồng rơi vào nhân Little yếu sẽ biến toàn bộ 7 nhân còn lại thành chờ đợi (**straggler effect**)! Quy tắc vàng trên mobile thường là **ghim số luồng bằng số nhân Prime/Big (thường `2` hoặc `4` threads)** và đo thực tế trên thiết bị đích.
+::: {.panel-tabset}
+### LiteRT-LM (Kotlin)
+```kotlin
+// Gradle (cần maven google()): implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+val config = EngineConfig(modelPath = modelFile.absolutePath, backend = EngineConfig.Backend.GPU)
+val engine = Engine.create(context, config)          // Khởi tạo ngoài Main Thread!
+val conversation = engine.createConversation()
+conversation.sendMessageAsync(prompt).collect { token ->
+    appendTokenToUi(token)
+}
+```
+### ExecuTorch 1.0 (Kotlin)
+```kotlin
+// Gradle (mavenCentral()): implementation("org.pytorch:executorch-android:1.0.0")
+val module = Module.load(modelFile.absolutePath)    // File .pte đã lower kèm XNNPACK/QNN
+val inputTensor = Tensor.fromBlob(floatData, longArrayOf(1, 3, 224, 224))
+val outputTensor = module.forward(IValue.from(inputTensor)).toTensor()
+val logits = outputTensor.dataAsFloatArray
+```
+### ONNX Runtime (Kotlin)
+```kotlin
+// Gradle (mavenCentral()): implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+val env = OrtEnvironment.getEnvironment()
+val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
+val session = env.createSession(modelFile.absolutePath, opts)
+// Gọi session.run(...) trên single-thread executor, đóng bằng session.close()
+```
+:::
 
-## 3. Thực hành chạy thật: Ma trận tư vấn & ORT Thread Scaling
+*(Ghi chú: tên lớp API có thể thay đổi nhẹ theo bản minor; luôn đối chiếu tài liệu chính thức phiên bản bạn ghim. Với `onnxruntime-android`, hãy dùng **`>= 1.22` (khuyến nghị `1.32.0`)** để đạt chuẩn 16 KB page size — xem Module 06.)*
+
+### 2.2 Selective Build, Operator Stripping & Memory Arena
+
+- **Giảm kích thước APK (Operator Stripping):** Một bản build ORT hoặc ExecuTorch đầy đủ mang theo hàng trăm toán tử bạn không bao giờ dùng (`FFT`, `GRU`, `ScatterND`...). Với ORT bạn có thể biên dịch tối thiểu bằng cấu hình operator (`--include_ops_by_config`); với ExecuTorch dùng **selective build** chỉ giữ đúng danh sách kernel trong file `.pte`.
+- **Thread Oversubscription & `PerformanceHintManager`:** Trên SoC **big.LITTLE** (`1 Prime + 3 Big + 4 Little`), đặt `intra_op_num_threads = 8` buộc cả 4 nhân nhanh phải dừng chờ 1 nhân Little chậm ở mỗi barrier đồng bộ (**straggler effect**). Quy tắc thực tế: đặt số thread bằng số nhân **Prime + Big (`2–4`)** và cân nhắc **ADPF (`PerformanceHintManager`)** để báo OS giữ xung ổn định hơn.
+- **CPU Memory Arena (`enable_cpu_mem_arena`):** Arena giúp giảm chi phí gọi `malloc/free` liên tục nhờ giữ sẵn một khối nhớ tái sử dụng nội bộ. **Nhược điểm:** sau 1 request có `seq_len` đột biến, arena giữ nguyên mức peak đó mà không trả RAM về cho OS — dễ gây áp lực trên máy `4 GB RAM`.
+
+## 3. Thực hành chạy thật: Tư vấn Runtime & Thread Scaling (`median` + `p95`)
+
+### 3.1 Chọn Runtime theo 6 tình huống sản phẩm
+
+**Để ý điều gì trước khi chạy:** So sánh sự khác nhau giữa bài toán cần *JSON schema*, bài toán *đa thiết bị*, và bài toán *không được phép phình dung lượng tải*.
 
 ```{python}
-from edge_android.runtimes import (
-    DEPRECATED_RUNTIMES,
-    RUNTIME_CATALOG,
-    recommend_runtime,
-)
+from edge_android.runtimes import recommend_runtime
 
-print("Deprecated / Maintenance-only warnings:")
-for name, msg in DEPRECATED_RUNTIMES.items():
-    print(f"  - {name}: {msg}")
-
-print("\nRuntime recommendation scenarios:")
 scenarios = [
     ("SLM + JSON tool-calling", dict(modality="slm", target_fleet="mid_and_flagship", needs_constrained_json=True)),
     ("SLM + broad Android fleet", dict(modality="slm", target_fleet="broad_android")),
@@ -85,14 +117,18 @@ scenarios = [
     ("Audio + custom PyTorch ops", dict(modality="audio", target_fleet="flagship", custom_pytorch_ops=True)),
     ("Encoder + cross-framework CI", dict(modality="encoder", target_fleet="mid_and_flagship")),
 ]
+print(f"{'Scenario':<30} {'Primary':<28} Fallback")
+print("-" * 82)
 for label, kwargs in scenarios:
     rec = recommend_runtime(**kwargs)
-    print(f"  {label:<30} -> Primary: {rec['primary']:<28} | Fallback: {rec['fallback']}")
-
-print(f"\nCatalog entries loaded: {len(RUNTIME_CATALOG)}")
+    print(f"{label:<30} {rec['primary']:<28} {rec['fallback']}")
 ```
 
-### Thực nghiệm `intra_op_num_threads` (`1, 2, 4, 8`) trên ONNX Runtime
+**Rút ra gì?** Không có một runtime duy nhất thắng mọi bài toán: **LiteRT-LM** mạnh nhất khi cần *constrained JSON* (LLGuidance) và *ModelSync*; **ExecuTorch 1.0** phù hợp nhất nếu đội bạn xuất thuần từ PyTorch; **`llama.cpp`** vượt trội về tính di động CPU/Vulkan; còn **AICore** chỉ dùng được khi không cần custom weights.
+
+### 3.2 Thực nghiệm `intra_op_num_threads` (`1, 2, 4, 8`) trên ONNX Runtime
+
+**Để ý điều gì trước khi chạy:** Bảng ghép song song `Arena ON` và `Arena OFF` kèm cả `median` lẫn `p95`. *(Lưu ý trung thực: giá trị `ms` tuyệt đối phụ thuộc phần cứng máy chạy CI/laptop; ta soi **xu hướng tăng latency** khi tăng quá nhiều luồng trên model nhỏ.)*
 
 ```{python}
 import tempfile
@@ -107,55 +143,67 @@ inp = rng.normal(0.0, 1.0, size=(1, 3, 32, 32)).astype(np.float32)
 
 with tempfile.TemporaryDirectory() as tmp:
     model_path = build_mobile_conv_onnx(Path(tmp) / "conv_threads.onnx")
-    arena_on = benchmark_ort_thread_scaling(model_path, inp, thread_counts=(1, 2, 4, 8), enable_cpu_mem_arena=True)
-    arena_off = benchmark_ort_thread_scaling(model_path, inp, thread_counts=(1, 2, 4, 8), enable_cpu_mem_arena=False)
+    arena_on = benchmark_ort_thread_scaling(
+        model_path, inp, thread_counts=(1, 2, 4, 8), enable_cpu_mem_arena=True
+    )
+    arena_off = benchmark_ort_thread_scaling(
+        model_path, inp, thread_counts=(1, 2, 4, 8), enable_cpu_mem_arena=False
+    )
 
-print("Thread scaling (cpu_mem_arena=True):")
-for r in arena_on:
-    print(f"  threads={r['threads']} | median={r['median_ms']:.4f} ms | p95={r['p95_ms']:.4f} ms")
+print(f"{'Threads':>7} {'Arena ON med':>13} {'Arena ON p95':>13} {'Arena OFF med':>14} {'Arena OFF p95':>14}")
+print("-" * 65)
+for on, off in zip(arena_on, arena_off, strict=True):
+    print(
+        f"{on['threads']:>7} {on['median_ms']:>10.4f} ms {on['p95_ms']:>10.4f} ms "
+        f"{off['median_ms']:>11.4f} ms {off['p95_ms']:>11.4f} ms"
+    )
 
-print("\nThread scaling (cpu_mem_arena=False):")
-for r in arena_off:
-    print(f"  threads={r['threads']} | median={r['median_ms']:.4f} ms | p95={r['p95_ms']:.4f} ms")
-
-fig, ax = plt.subplots(figsize=(7.2, 3.8))
-ax.plot([r["threads"] for r in arena_on], [r["median_ms"] for r in arena_on], marker="o", lw=2.0, label="Arena ON (median)")
-ax.plot([r["threads"] for r in arena_off], [r["median_ms"] for r in arena_off], marker="s", lw=2.0, label="Arena OFF (median)")
-ax.set_xticks([1, 2, 4, 8])
+threads = [int(r["threads"]) for r in arena_on]
+fig, ax = plt.subplots(figsize=(7.6, 3.9))
+ax.plot(threads, [r["median_ms"] for r in arena_on], marker="o", lw=2.0, color="#1b9e77", label="Arena ON (median)")
+ax.plot(threads, [r["p95_ms"] for r in arena_on], marker="^", lw=1.4, linestyle="--", color="#1b9e77", alpha=0.75, label="Arena ON (p95)")
+ax.plot(threads, [r["median_ms"] for r in arena_off], marker="s", lw=2.0, color="#d95f02", label="Arena OFF (median)")
+ax.plot(threads, [r["p95_ms"] for r in arena_off], marker="v", lw=1.4, linestyle="--", color="#d95f02", alpha=0.75, label="Arena OFF (p95)")
+ax.set_xticks(threads)
 ax.set_xlabel("intra_op_num_threads")
-ax.set_ylabel("Latency (ms)")
-ax.set_title("Thread Oversubscription trên Mobile ConvNet nhỏ (ORT CPU)")
-ax.legend()
+ax.set_ylabel("Latency (ms, CPU host)")
+ax.set_title("Thread Oversubscription trên Mobile ConvNet nhỏ (median & p95)")
+ax.legend(fontsize=8.2)
 ax.grid(True, alpha=0.25)
 fig.tight_layout()
 plt.show()
 ```
 
-Kết quả đo trực tiếp minh họa rõ hiện tượng **oversubscription**: trên model nhỏ, `1` thread đạt latency thấp nhất (`~0.0145 ms` ở lần đo tham khảo), trong khi ép chạy `8` threads làm latency tăng hơn gấp đôi do chi phí đồng bộ giữa các nhân! (Con số tuyệt đối dao động nhẹ theo máy chạy CI, nhưng xu hướng `8 threads` chậm hơn `1–2 threads` lặp lại nhất quán.)
+**Rút ra gì?** Với mô hình nhỏ này, `1` thread đạt độ trễ thấp nhất — nâng lên `8` threads làm cả `median` lẫn `p95` chậm rõ rệt do chi phí đồng bộ barrier giữa các luồng (`futex` / spin-wait) vượt thời gian tính chập thực tế. Giữa `Arena ON` và `Arena OFF` trên batch nhỏ này, khác biệt tốc độ rất sát nhau nhưng trên máy thật `4 GB RAM` chạy SLM dài thì `Arena ON` có thể giữ peak bộ nhớ cao đáng kể.
 
-::: {.callout-warning}
-## Bẫy `enable_cpu_mem_arena` trên Android
-Bật `cpu_mem_arena=True` giúp tăng tốc inference nhờ tái sử dụng vùng nhớ nội bộ không phải gọi `malloc/free` liên tục — **nhưng** arena này có thể giữ nguyên kích thước peak (đặc biệt sau 1 request có `seq_len` đột biến) và **không trả RAM lại cho OS**. Trên các thiết bị `4 GB RAM`, hãy đo RSS sau request lớn nhất và cân nhắc tắt/giới hạn arena hoặc thiết lập `shrink` khi app chuyển nền.
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 04)
+1. **Không dùng `NnApiDelegate`** trên Android 15+ (đã deprecated); **MediaPipe LLM** đã ở chế độ maintenance-only.
+2. **Đặt `intra_op_num_threads = 2–4`** (khớp số nhân Prime+Big), bật `allow_spinning=False` để tiết kiệm pin.
+3. **Strip toán tử thừa** khi dung lượng APK/AAB là ràng buộc cứng.
+4. **Kiểm tra kho Maven đúng:** `litertlm-android` ở `google()`, `executorch-android` / `onnxruntime-android` ở `mavenCentral()`.
 :::
 
 ## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
 
-1. **Quyết định kiến trúc:** Một startup cần app Android dịch offline bằng model `Qwen2.5-0.5B` fine-tune riêng tiếng Việt, phải xuất JSON chuẩn xác và chạy trên cả máy Snapdragon lẫn MediaTek tầm trung. Nên chọn runtime nào làm **primary** và phương án nào làm **fallback**? Vì sao không dùng AICore?
-2. **Thread tuning:** Một điện thoại Android có cấu trúc `1 Prime + 3 Big + 4 Little`. Nếu bạn đặt `intra_op_num_threads = 6`, điều gì xảy ra với độ trễ `p95` và mức tiêu thụ pin?
-3. **Nâng cấp hệ thống cũ:** App của bạn đang dùng `NnApiDelegate` từ Android 12 và sắp nâng `targetSdk = 35`. Bạn cần làm gì để không bị kẹt ở đường legacy?
+1. **Quyết định kiến trúc (Concept check):** Một ứng dụng dịch offline tiếng Việt dùng `Qwen2.5-0.5B` fine-tune riêng, cần xuất JSON chuẩn và chạy ổn định trên cả Snapdragon lẫn MediaTek tầm trung. Nên chọn runtime nào làm **primary** và **fallback**? Vì sao không dùng AICore?
+2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 3.2, thử đổi `build_mobile_conv_onnx` sang `build_smol_mlp_onnx` với `hidden_dim=512` và `sample = rng.normal(0, 1, (1, 64))`. Tại ngưỡng kích thước nào `2–4` threads bắt đầu vượt `1` thread trên máy bạn?
+3. **Nâng cấp hệ thống cũ:** App của bạn đang dùng `NnApiDelegate` (từ Android 12) và chuẩn bị nâng `targetSdk = 35`. Viết kế hoạch chuyển đổi 3 bước an toàn.
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. Không dùng AICore vì **không thể nạp custom fine-tuned weights**. Primary hợp lý là **LiteRT-LM** (tích hợp **LLGuidance** ép schema JSON + CPU/GPU/NPU) và fallback **llama.cpp / GGUF** (dùng grammar sampler + CPU NEON/KleidiAI ổn định trên MediaTek lẫn Snapdragon).
-2. 6 luồng buộc runtime sử dụng **2 nhân Little** cùng 4 nhân nhanh. Vì mỗi barrier đồng bộ phải chờ luồng chậm nhất (straggler), `p95` tăng vọt trong khi pin hao thêm do đánh thức nhiều nhân cùng lúc. Thường nên thử `2`, `3` hoặc `4` threads rồi đo thực tế bằng **Perfetto**.
-3. Loại bỏ `NnApiDelegate`, chuyển sang **LiteRT `CompiledModel`** (GPU/CPU XNNPACK + vendor NPU delegates nếu cần) hoặc **ExecuTorch 1.0** (`XnnpackPartitioner` / `QnnPartitioner`), đồng thời thiết lập fallback CPU an toàn cho toàn bộ fleet.
+1. Không dùng **AICore** vì không nạp được trọng số fine-tune riêng. Primary hợp lý: **LiteRT-LM** (hỗ trợ LLGuidance ép schema JSON); fallback: **`llama.cpp` / GGUF** (CPU NEON/KleidiAI + grammar sampler ổn định trên cả MediaTek lẫn Snapdragon).
+2. Khi ma trận nhân đủ lớn (`hidden_dim >= 512–1024` hoặc batch/prefill lớn), chi phí tính toán bắt đầu lấn át chi phí barrier đồng bộ giữa các luồng, nên `2–4` threads mới phát huy lợi thế (nhưng `8` threads trên big.LITTLE vẫn dễ tăng `p95`).
+3. (1) Thay `NnApiDelegate` bằng **LiteRT `CompiledModel`** (CPU XNNPACK + GPU) hoặc **ExecuTorch 1.0** (`XnnpackPartitioner` / `QnnPartitioner`). (2) Chạy parity test trên tập eval thật + kiểm tra **16 KB page size**. (3) Staged rollout trên Device Streaming / máy tầm trung trước khi bật NPU vendor delegate.
 </details>
+
+**Bước tiếp theo:** Đã chọn xong runtime, giờ ta đi sâu vào **cấu trúc bộ nhớ và vòng lặp sinh token của Small Language Model** ở **[Module 05 — SLM Systems: Prefill, Decode & KV-Cache](05-slm-prefill-decode-kvcache.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
-- Android Developers — *Android NNAPI Deprecation (Android 15 / API 35)* & *Migration Guide*.
+- Android Developers — *Android NNAPI Deprecation (Android 15 / API 35)* & *Android Dynamic Performance Framework (`PerformanceHintManager`)*.
 - Google AI Edge — *LiteRT (`CompiledModel` API)* & *LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android`, LLGuidance, ModelSync)*.
 - PyTorch — *ExecuTorch 1.0 General Availability, XNNPACK + Arm KleidiAI & Qualcomm QNN Backends*.
-- Microsoft — *ONNX Runtime & ONNX Runtime GenAI Documentation*.
-- Official `llama.cpp` / GGUF & Arm KleidiAI documentation.
+- Microsoft — *ONNX Runtime & ONNX Runtime GenAI Documentation* (`onnxruntime-android`).
+- `llama.cpp` / GGUF & Arm KleidiAI official documentation.

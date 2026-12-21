@@ -1,40 +1,73 @@
 ---
 title: "Từ điển thuật ngữ (Glossary)"
-subtitle: "33 khái niệm cốt lõi về triển khai Smol Models & SLMs trên Android"
+subtitle: "51 thuật ngữ cốt lõi về Silicon, Lượng tử hóa, SLM, Android OS, NDK & Dev Tools"
 ---
 
-| Thuật ngữ | Định nghĩa ngắn gọn | Module |
+*(Phân theo 3 nhóm để dễ tra cứu nhanh trong lúc đọc bài giảng `docs/01`–`09`.)*
+
+## Nhóm 1 · Phần cứng Di động, Graph & Quantization (Modules 01–03)
+
+| Thuật ngữ | Giải thích ngắn gọn | Module |
 | --- | --- | :---: |
-| **Arithmetic Intensity ($I$)** | Tỷ số `FLOPs / Bytes moved`; quyết định kernel là memory-bound hay compute-bound trên Roofline. | 01 |
-| **Ridge Point** | Điểm gãy $P_{\text{peak}} / \text{BW}_{\text{peak}}$ phân tách hai mái nhà của mô hình Roofline. | 01 |
-| **Unified LPDDR** | Bộ nhớ DRAM dùng chung giữa CPU, GPU và NPU trên SoC di động (LPDDR4X/5/5X). | 01 |
-| **Thermal Throttling** | Cơ chế OS hạ xung SoC khi công suất vượt ngân sách nhiệt bền vững (~2.5–5 W). | 01, 07 |
-| **Effective BPW** | Số bit thực tế lưu một trọng số sau khi cộng overhead scale (ví dụ INT4 `g=64` FP16 scale = `4.25` bpw). | 01, 03 |
-| **Graph Fusion** | Gộp các op liên tiếp (như `Conv + BatchNorm` hoặc `RMSNorm`) để loại bỏ đọc/ghi trung gian. | 02 |
-| **Partition Fragmentation** | Tình trạng một vài op không hỗ trợ cắt đồ thị NPU thành nhiều mảnh NPU ↔ CPU gây overhead đồng bộ. | 02 |
-| **FlatBuffers** | Định dạng serialization không cần parse heap (`.tflite`, `.pte`), rất hợp `mmap()` zero-copy. | 02 |
-| **`mmap()` Zero-Copy** | Ánh xạ trực tiếp file weights trên đĩa vào không gian địa chỉ ảo thành clean file-backed pages. | 02, 06 |
-| **Affine Quantization** | Ánh xạ tuyến tính giữa float và int thông qua `scale` ($S$) và `zero_point` ($Z$). | 03 |
-| **Integer-only GEMM** | Nhân ma trận `INT8 × INT8` cộng dồn bằng `INT32` accumulator rồi requantize fixed-point. | 03 |
-| **Group-wise INT4** | Lượng tử hóa 4-bit với mỗi nhóm `32/64/128` phần tử dùng chung một scale FP16 riêng. | 03 |
-| **SmoothQuant** | Phép scale tương đương toán học chuyển độ khó của activation outlier sang trọng số cho `W8A8`. | 03 |
-| **AWQ / GPTQ / SpinQuant** | Các thuật toán PTQ nâng cao: bảo vệ kênh salient (AWQ), bù sai số Hessian (GPTQ), quay trực giao (SpinQuant). | 03 |
-| **QDQ (Quantize-Dequantize)** | Biểu diễn node lượng tử hóa chuẩn trong ONNX IR (`QuantFormat.QDQ`) để backend tự fuse. | 03 |
-| **QAT** | Quantization-Aware Training: giả lập nhiễu lượng tử hóa khi fine-tune để cứu model nhỏ ở bit thấp. | 03 |
-| **NNAPI (Deprecated)** | API mạng neural cũ trên Android, chính thức bị ngừng khuyến nghị từ Android 15 (API 35). | 04 |
-| **LiteRT / LiteRT-LM** | Thế hệ tiếp nối của TFLite & MediaPipe LLM trên Android (`CompiledModel`, `.litertlm`, LLGuidance). | 04 |
-| **ExecuTorch 1.0** | Runtime edge chính thức của PyTorch (`.pte`), hỗ trợ XNNPACK+KleidiAI và Qualcomm QNN. | 04 |
-| **KleidiAI** | Bộ micro-kernel Arm tối ưu cho NEON / `i8mm` / SME2 dùng trong ExecuTorch và `llama.cpp`. | 04 |
-| **TTFT / TPOT** | Time To First Token (độ trễ pha Prefill) và Time Per Output Token (độ trễ pha Decode). | 05 |
-| **GQA / MQA** | Grouped-Query / Multi-Query Attention: chia sẻ ít đầu K/V hơn đầu Q để cắt mạnh KV-cache. | 05 |
-| **Sliding-Window KV** | Giữ KV-cache ở cửa sổ gần nhất $W$ cho các local layers (ví dụ `W=512` trên Gemma-3-1B). | 05 |
-| **Constrained Decoding** | Che mặt nạ token lúc sampling (như LLGuidance) để ép output luôn khớp schema JSON. | 05 |
-| **Speculative Decoding** | Dự đoán nháp nhiều token rồi verify song song để đẩy thao tác decode sang phải trên Roofline. | 01, 05 |
-| **`DirectByteBuffer` JNI** | Bộ đệm ngoài JVM heap cho phép C++ đọc/ghi qua `GetDirectBufferAddress` không cần copy. | 06 |
-| **`lmkd`** | Low Memory Killer Daemon: tiến trình hệ điều hành kill app khi RAM tổng chịu áp lực lớn. | 06 |
-| **16 KB Page Size** | Chuẩn căn chỉnh ELF/bộ nhớ bắt buộc của Google Play cho app Android 15+ (NDK r27+, `-Wl,-z,max-page-size=16384`). | 02, 06 |
-| **Play AI Packs (PODAI)** | Hạ tầng Google Play Asset Delivery phân phối model ML (tối đa `1.5 GB`/pack, device targeting theo SoC/RAM). | 06 |
-| **Silent Quantization Drift** | Hiện tượng cosine similarity vẫn rất cao nhưng sai số nhỏ làm đảo dấu top-1 (`\lvert z_1 - z_2 \rvert` nhỏ). | 07 |
-| **Android Emulator (16 KB AVD)** | Máy ảo Android cục bộ chạy `arm64-v8a` (Apple Silicon) hoặc `x86_64` (KVM/WHPX) để test UI, JNI, `16 KB` & `thermalservice`. | 09 |
-| **Android Device Streaming** | Tính năng của Android Studio / Firebase Spark kết nối ADB over SSL tới máy Pixel/Samsung/OEM thật miễn phí theo quota. | 09 |
-| **Qualcomm AI Hub** | Nền tảng cloud (`qai_hub` Python SDK) biên dịch & profile hiệu năng Hexagon NPU/GPU/CPU trên máy Snapdragon thật. | 09 |
+| **Arithmetic Intensity ($I$)** | Tỷ số `FLOPs / Bytes moved`; xác định kernel bị chặn bởi băng thông RAM hay tính toán. | 01 |
+| **Ridge Point** | Điểm gãy $P_{\text{peak}} / \text{BW}_{\text{eff}}$ giữa vùng memory-bound và compute-bound trên Roofline. | 01 |
+| **Unified LPDDR** | Thanh DRAM tiết kiệm điện dùng chung cho CPU, GPU và NPU trên SoC di động. | 01 |
+| **SRAM / VTCM** | Bộ nhớ đệm siêu nhanh gắn ngay trên chip NPU (vài MB); tránh tràn ngược ra DRAM (*DRAM spill*). | 01 |
+| **DMA** | *Direct Memory Access*: khối vận chuyển dữ liệu trực tiếp giữa DRAM và NPU không qua CPU. | 01, 02 |
+| **TLB** | *Translation Lookaside Buffer*: bộ nhớ đệm tra nhanh ánh xạ địa chỉ ảo sang địa chỉ vật lý. | 01 |
+| **NEON / `i8mm` / SME2** | Tập lệnh SIMD / ma trận số nguyên trên CPU Arm giúp tăng tốc tính toán không cần NPU. | 01, 04 |
+| **Thermal Throttling** | Cơ chế OS hạ xung SoC khi công suất vượt ngân sách nhiệt bền vững (`2.5–5.0 W`). | 01, 07 |
+| **Effective BPW** | Số bit thực tế lưu 1 trọng số sau khi cộng overhead scale/zero-point (`INT4 g=64` FP16 scale = `4.25` bpw). | 01, 03 |
+| **Inference IR** | Biểu diễn đồ thị trung gian tĩnh (`ONNX`, `StableHLO`, `Edge IR`) tách khỏi Python eager. | 02 |
+| **Graph Fusion** | Gộp các toán tử liên tiếp (như `Conv + BatchNorm`) để bỏ đọc/ghi tensor trung gian. | 02 |
+| **Static Memory Arena** | Cấp phát 1 vùng nhớ cố định và tái sử dụng offset theo vòng đời (*liveness*) của tensor. | 02, 04 |
+| **`NCHW` / `NHWC`** | Bố cục bộ nhớ tensor ảnh: channel-first (`PyTorch`) vs channel-last (tối ưu cho NEON/NPU mobile). | 02 |
+| **Partition Fragmentation** | Lỗi 1 vài toán tử không hỗ trợ cắt đồ thị NPU thành nhiều mảnh NPU ↔ CPU gây overhead sync. | 02 |
+| **AOT Compilation** | Biên dịch đồ thị trước cho đúng kiến trúc/chip đích thay vì tối ưu lúc chạy trên điện thoại. | 02 |
+| **FlatBuffers** | Định dạng nhị phân đọc trực tiếp bằng offset (`.tflite`, `.pte`), không tốn heap parse. | 02 |
+| **`mmap()` Zero-Copy** | Ánh xạ file trọng số trên đĩa thành *clean file-backed pages* trong không gian ảo của tiến trình. | 02, 06 |
+| **Affine Quantization** | Ánh xạ tuyến tính float ↔ int qua hệ số tỷ lệ (`scale` $S > 0$) và điểm gốc nguyên (`zero-point` $Z \in \mathbb{Z}$). | 03 |
+| **SQNR (dB)** | *Signal-to-Quantization-Noise Ratio*; quy tắc nhớ: `+1 bit ≈ +6 dB`. | 03 |
+| **Cross-Terms (Asymmetric)** | Các hạng tử $-Z_A \sum Q_B$, $-Z_B \sum Q_A$, $K Z_A Z_B$ phát sinh khi nhân ma trận bất đối xứng. | 03 |
+| **Group-wise INT4** | Lượng tử hóa 4-bit chia từng nhóm `32/64/128` trọng số dùng chung 1 scale FP16. | 03 |
+| **SmoothQuant** | Biến đổi `diag(s)` tương đương toán học để chuyển độ khó từ activation outlier sang trọng số. | 03 |
+| **AWQ / GPTQ / SpinQuant** | Thuật toán PTQ nâng cao: bảo vệ kênh salient (AWQ), bù sai số Hessian (GPTQ), quay trực giao (SpinQuant). | 03 |
+| **QDQ / Calibration** | Biểu diễn `QuantizeLinear → DequantizeLinear` (`Static QDQ`) kèm bước đo dải giá trị bằng mẫu thật. | 03 |
+| **QAT & STE** | *Quantization-Aware Training* dùng *Straight-Through Estimator* để xấp xỉ đạo hàm qua hàm `round()`. | 03 |
+
+## Nhóm 2 · Runtimes & Hệ thống SLM (Modules 04–05)
+
+| Thuật ngữ | Giải thích ngắn gọn | Module |
+| --- | --- | :---: |
+| **Runtime vs Delegate / EP** | Runtime là bộ điều phối đồ thị; Delegate / Execution Provider là backend phần cứng (CPU/GPU/NPU). | 04 |
+| **NNAPI (Deprecated)** | API mạng neural cũ trên Android, ngừng khuyến nghị chính thức từ Android 15 (`API 35`). | 04 |
+| **LiteRT / LiteRT-LM** | Runtime Google AI Edge mới (`.tflite` / `.litertlm`), tích hợp LLGuidance, ModelSync & MTP. | 04 |
+| **ExecuTorch 1.0** | Runtime edge chính thức của PyTorch (`.pte`), hỗ trợ `XNNPACK` + **KleidiAI** và **Qualcomm QNN**. | 04 |
+| **`XNNPACK` / `MLAS` / `KleidiAI`** | Thư viện micro-kernel CPU tối ưu của Google, Microsoft và Arm (`NEON`/`i8mm`/`SME2`). | 04 |
+| **AAR / Maven** | Gói thư viện Android (`.aar` ≈ `.whl`) phân phối trên `Maven Central` hoặc `Google Maven`. | 04 |
+| **`TTFT` / `TPOT`** | *Time To First Token* (độ trễ pha Prefill) và *Time Per Output Token* (độ trễ pha Decode). | 05 |
+| **`GQA` / `MQA`** | *Grouped-Query / Multi-Query Attention*: chia sẻ ít `KV head` hơn `Q head` để cắt RAM KV-cache. | 05 |
+| **Sliding Window & Attention Sink** | Giữ cửa sổ $W$ token gần nhất kèm `1–4` token đầu cố định (BOS) để tránh sập chất lượng khi tràn buffer. | 05 |
+| **RoPE** | *Rotary Position Embedding*: mã hóa vị trí tương đối bằng phép quay vector `Q`/`K`. | 05 |
+| **Chunked Prefill** | Cắt prompt dài thành chunk `128–256` token để hạ peak activation RAM và hỗ trợ hủy giữa chừng. | 05 |
+| **Multi-Token Prediction (MTP)** | Dự đoán nháp nhiều token rồi xác minh song song (tương tự Speculative Decoding) để tăng `tok/s`. | 01, 04, 05 |
+| **Constrained Decoding** | Che mặt nạ token lúc sampling (như LLGuidance) để ép output luôn đúng schema JSON. | 05 |
+| **BPE & `U+FFFD` ()** | Bộ tách từ theo byte; decode mảnh tiếng Việt chưa đủ byte UTF-8 sẽ sinh ký tự lỗi `U+FFFD`. | 05 |
+
+## Nhóm 3 · Android OS, NDK, Đánh giá & Dev Tools (Modules 06–09)
+
+| Thuật ngữ | Giải thích ngắn gọn | Module |
+| --- | --- | :---: |
+| **`Main Thread` & `ANR`** | Luồng dựng UI Android; chặn quá 5 giây sẽ kích hoạt hộp thoại *App Not Responding*. | 06 |
+| **`DirectByteBuffer` JNI** | Bộ đệm ngoài JVM heap cho phép C++ đọc/ghi qua `GetDirectBufferAddress` không pin/copy mảng GC. | 06 |
+| **`RSS` vs `PSS` vs `Anon Dirty`** | `RSS`: tổng trang vật lý; `PSS`: chia đều thư viện dùng chung; `Anon Dirty`: heap/KV không reclaim nhanh được. | 06 |
+| **`lmkd` & `oom_score_adj`** | Daemon thu hồi RAM Android; tiến trình điểm `oom_score_adj` cao (nền) bị thu hồi trước. | 06 |
+| **`TRIM_MEMORY_BACKGROUND`** | Callback `onTrimMemory` còn hiệu lực trên Android 14+ (khác `UI_HIDDEN` và hằng deprecated `RUNNING_CRITICAL`). | 06, 09 |
+| **R8 / ProGuard** | Bộ nén/đổi tên bytecode release; cần `-keepclasseswithmembernames` để giữ hàm JNI `native`. | 06, 08 |
+| **`APK` vs `AAB` & `AI Pack`** | `APK` cài trực tiếp lúc dev; `AAB` nộp Play kèm `com.android.ai-pack` (`<= 1.5 GB`/pack). | 06 |
+| **`16 KB` Page Size & `ELF PT_LOAD`** | Chuẩn căn chỉnh đoạn `LOAD` (`0x4000` / `2**14`) bắt buộc của Google Play cho Android 15+ (NDK r27+). | 02, 06, 09 |
+| **`SIGBUS` & `ATOMIC_MOVE`** | `SIGBUS`: crash kernel khi `mmap` đọc file hỏng/cắt cụt; tránh bằng `fsync()` + `SHA-256` + `ATOMIC_MOVE`. | 06, 08 |
+| **`futex` & `RenderThread`** | Khóa đồng bộ luồng Linux (`futex`) và luồng vẽ đồ họa UI (`RenderThread`) soi được trong Perfetto. | 04, 07 |
+| **Silent Quantization Drift** | Cosine rất cao nhưng sai số nhỏ làm đảo nhãn top-1 ở biên sát nút ($\lvert z_1 - z_2 \rvert$ nhỏ). | 07 |
+| **`ADB` / `AVD 16 KB` / `QAI Hub`** | Cầu lệnh `adb` (≈ `ssh`+`scp`), máy ảo Android 16 KB miễn phí, và cloud Snapdragon (`qai_hub`). | 09 |
+| **Android Device Streaming** | Dịch vụ trong Android Studio / Firebase Spark kết nối ADB over SSL tới máy thật miễn phí theo quota. | 09 |

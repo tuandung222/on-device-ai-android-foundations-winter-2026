@@ -9,59 +9,129 @@ format:
     toc: false
 ---
 
-## Tại sao MHA giết chết RAM trên Android?
+## Tại sao MHA gây quá tải RAM ở ngữ cảnh dài?
 
-- **`SmolLM2-1.7B` (MHA `n_kv=32`):**
-  - Weights INT4 `g=64`: `867.1 MiB`
-  - KV-cache FP16 `@4K`: **`768.0 MiB`** (gần bằng cả model!)
-- **`Gemma-3-1B` (MQA `n_kv=1`, Sliding Window `512`):**
-  - Weights INT4 `g=64`: `506.6 MiB`
-  - KV-cache FP16 `@4K`: **`27.0 MiB`** (nhỏ hơn **28.4×**!).
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+from edge_android.roofline import MIB_BYTES, compute_kv_cache_bytes
+from edge_android.specs import SMOL_MODEL_SPECS
+
+seq = [256, 512, 1024, 2048, 4096, 8192]
+fig, ax = plt.subplots(figsize=(7.8, 4.0))
+for mn in ("SmolLM2-1.7B", "SmolLM2-360M", "Qwen2.5-1.5B", "Qwen2.5-0.5B", "Gemma-3-1B"):
+    sp = SMOL_MODEL_SPECS[mn]
+    ax.plot(seq, [compute_kv_cache_bytes(sp, s, 16) / MIB_BYTES for s in seq], marker="o", lw=2.0, label=mn)
+ax.set_yscale("log")
+ax.axhline(1126.0, color="#b2182b", linestyle="--", lw=1.2, label="Ngân sách toàn app 4 GB")
+ax.annotate("Gemma-3 nhỏ hơn 28.4x @ 4K", xy=(4096, 27.0), xytext=(1500, 12.0),
+            fontsize=8.5, arrowprops=dict(arrowstyle="->", color="#555"))
+ax.set_xlabel("Context length (tokens)")
+ax.set_ylabel("FP16 KV-Cache (MiB, log)")
+ax.legend(fontsize=7.8, loc="upper left")
+ax.grid(True, which="both", alpha=0.22)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Chỉ ra cấu hình thực từ HuggingFace config.json: 4 global + 22 local layers giúp giữ KV siêu nhỏ.
+- SmolLM2-1.7B (MHA 32:32) tốn 768 MiB KV FP16 @4K; Gemma-3-1B (MQA 4:1 + Sliding Window 512, 4 global + 22 local) chỉ tốn 27 MiB!
+- Nhắc lại câu chuyện embedding: Gemma-3-1B đổi vocab lớn 262k (30.2% params) lấy hiệu quả mã hóa tiếng Việt.
 :::
 
-## Static Ring-Buffer KV-Cache (`seq_len=96`)
+## Static Ring-Buffer KV & Attention Sinks
 
-- **Naive recompute:** `4,656` K/V projections.
-- **Dynamic `concat`:** `192` allocs · **`583,680 B`** copied.
-- **Static Ring FP32:** **`2` allocs · `0 B` copied** (`max_abs_diff = 0.0`).
-- **Static Ring INT8:** buffer giảm còn **`31.2%`** (`3,840 B` vs `12,288 B`, **`SQNR = 45.54 dB`**).
+| Chiến lược (`seq_len = 96`) | Allocs | Bytes copied | Buffer |
+| --- | ---: | ---: | ---: |
+| `naive` recompute | `192` | `0` (nhưng `4,656` proj!) | — |
+| `dynamic_concat` | `192` | **`595,968 B`** | Động |
+| `static_fp32` | **`2`** | **`0 B`** | `12,288 B` |
+| `static_int8` (FP16/head scale) | **`4`** | **`0 B`** | **`3,840 B`** (`62.5%` vs FP16, `46.13 dB`) |
+
+- Khi `max=8, len=12, sinks=2`: giữ đúng **`[0, 1, 6, 7, 8, 9, 10, 11]`**!
 
 ::: {.notes}
-Nhắc thêm lưu ý UTF-8 incremental buffer khi stream token tiếng Việt có dấu để tránh ký tự lỗi.
+- Giải thích: ring-buffer ngây thơ sẽ ghi đè token 0 (BOS / attention sink) làm sụp đổ perplexity (Xiao et al., ICLR 2024).
+- Nhắc tương tác RoPE (post-RoPE vs pre-RoPE K cache) khi loại bỏ token cũ.
 :::
 
-## Zero-Copy JNI & An toàn Native Memory
+## Streaming Tiếng Việt: tránh vỡ ký tự `U+FFFD` ()
 
-- **Off Main Thread:** `SingleThreadExecutor` tránh ANR và race condition.
-- **`DirectByteBuffer` + `GetDirectBufferAddress`:** không copy qua JVM heap, luôn check capacity.
-- **`AutoCloseable`:** JVM GC **không** theo dõi hàng trăm MB native RSS!
+- Chữ `ệ` gồm 3 byte UTF-8 (`e1 bb 87`) dễ bị BPE tách đôi giữa hai token liên tiếp.
+- **Đúng:** dùng **incremental UTF-8 decoder** (`codecs.getincrementaldecoder("utf-8")`).
+- **Chunked Prefill (`C = 128–256`):** hạ peak attention scratch $O(S^2) \to O(C \cdot S)$.
 
 ::: {.notes}
-Tham chiếu trực tiếp file `EdgeInferenceEngine.kt` và `jni_bridge.cpp` trong thư mục `android/`.
+- Nhắc học viên rằng các runtime như LiteRT-LM / ORT GenAI đều có stream decoder tích hợp, nhưng nếu tự wrap llama.cpp phải tự buffer UTF-8.
 :::
 
-## `mmap()` vs `malloc()` dưới áp lực `lmkd`
+## Cầu nối nhanh: Python / PyTorch ↔ Android
 
-- `Qwen2.5-1.5B` (`INT4 g=64`, `S=2048`) trên **Android Low 4 GiB (`1126 MiB` budget)**:
-  - `mmap=True`: `anon = 332.0 MiB`, `PSS = 840.4 MiB` → **`WARN`**
-  - `mmap=False`: `anon = 1114.1 MiB` (**`98.9%`**) → **`HIGH_OOM_RISK`**
-- Cờ `android:largeHeap="true"` **vô dụng** với bộ nhớ C++ native!
+| Android / Linux | Python / PyTorch |
+| --- | --- |
+| `Main Thread` / `ANR` | Chặn `asyncio` event loop `> 5s` |
+| `build.gradle.kts` | `pyproject.toml` + `Makefile` |
+| `APK` / `AAB` + `ai-pack` | Wheel dev vs gói phân phối store |
+| `R8 / ProGuard` | Minifier có thể xóa hàm JNI `native` |
+| `DirectByteBuffer` | Shared `ctypes` / `numpy` buffer |
+| `lmkd` (`oom_score_adj`) | Linux OOM Killer ưu tiên app nền |
 
 ::: {.notes}
-Giải thích cơ chế kernel drop clean file-backed pages khi chịu áp lực RAM.
+- Slide này giúp học viên PyTorch hết "ngợp" ngay khi bước sang Module 06.
 :::
 
-## Luật Google Play 2025–2026: 16 KB & AI Packs
+## Bản đồ 4 GB RAM & `mmap()` vs `malloc()`
 
-- **16 KB Page Size (bắt buộc Android 15+, Nov 2025):**
-  - Nâng **NDK r27+** + cờ `-Wl,-z,max-page-size=16384`.
-- **Chỉ ship `arm64-v8a`** để cắt giảm kích thước AAB.
-- **Play AI Packs (PODAI):** tối đa **`1.5 GB`/pack**, **`4 GB`** tổng, miễn phí CDN + device targeting.
-- **Atomic delivery:** stream `.tmp` → `fd.sync()` → **`SHA-256`** → `ATOMIC_MOVE`.
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.android_guard import evaluate_android_memory_budget
+from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
+
+ms = ["SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B", "Qwen2.5-1.5B", "SmolLM2-1.7B"]
+dev = DEVICE_PROFILES["android_low_4gb"]
+on = [evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=True)["total_pss_mib"] for m in ms]
+off = [evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], dev, seq_len=2048, use_mmap=False)["total_pss_mib"] for m in ms]
+x = np.arange(len(ms))
+fig, ax = plt.subplots(figsize=(7.8, 3.8))
+ax.bar(x - 0.18, on, 0.36, label="mmap=True (residency 0.85)", color="#1b9e77")
+ax.bar(x + 0.18, off, 0.36, label="mmap=False (anon heap)", color="#d95f02")
+ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.6, label="Safe budget (1,126 MiB)")
+ax.set_xticks(x)
+ax.set_xticklabels(ms, rotation=10, fontsize=8.5)
+ax.set_ylabel("Est. Total PSS (MiB)")
+ax.legend(fontsize=8.2)
+ax.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Nhắc học viên không bao giờ tải trực tiếp đè lên file đang mmap để tránh SIGBUS crash vĩnh viễn.
+- Qwen2.5-1.5B trên máy 4 GB: mmap=True -> 996.8 MiB (WARN), mmap=False -> 1114.1 MiB (98.9%, HIGH_OOM_RISK).
+- Nhắc đi nhắc lại: android:largeHeap="true" chỉ nới JVM Heap, vô dụng với C++ native RAM!
+:::
+
+## Chuẩn Android 14/15+ (Skeleton `12/12 PASS`)
+
+- **`onnxruntime-android:1.32.0`** (`>= 1.22` cho 16 KB!), NDK r27+, `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `useLegacyPackaging = false`.
+- **`com.android.ai-pack`** (`aiPack`, `<= 1.5 GB`/pack) + `play:ai-delivery`.
+- **`proguard-rules.pro`:** giữ `native <methods>` khi bật R8.
+- **`onTrimMemory` API 34+:** dùng `TRIM_MEMORY_BACKGROUND` (không unload ở `UI_HIDDEN`; tránh `RUNNING_CRITICAL`).
+- **`jni_bridge.cpp`:** check `nullptr` trước `GetDirectBufferAddress`, `std::memmove`, `new (std::nothrow)`.
+
+::: {.notes}
+- Nhắc học viên mở tabset inline ngay trong Module 06 để đọc code Kotlin/C++ trực tiếp không cần nhảy tab GitHub.
+- Atomic delivery: Files.createTempFile -> fd.sync() -> SHA-256 -> ATOMIC_MOVE (fallback FUSE).
+:::
+
+## Quy tắc mang về (Modules 05–06)
+
+1. **Chọn `GQA/MQA + sliding window`**; **Static Ring KV + Attention Sinks**.
+2. **Dùng `incremental UTF-8 decoder`** khi stream tiếng Việt.
+3. **16 KB trọn gói:** NDK r27+, `ORT >= 1.22`, `proguard-rules.pro`, `useLegacyPackaging = false`.
+4. **Dùng `mmap()` + `TRIM_MEMORY_BACKGROUND` + `SHA-256` atomic install**.
+
+::: {.notes}
+- Hẹn sang Slide 04 (Benchmarking, Release Gate & Capstone).
 :::

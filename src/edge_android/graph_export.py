@@ -233,26 +233,36 @@ def simulate_partition_fragmentation(
     """Model latency penalty when unsupported ops split an NPU graph into CPU islands."""
     if num_layers <= 0:
         raise ValueError("num_layers must be positive")
+    if activation_bytes < 0:
+        raise ValueError("activation_bytes must be non-negative")
+    if transfer_bw_gbps <= 0:
+        raise ValueError("transfer_bw_gbps must be positive")
+    if per_boundary_sync_us < 0:
+        raise ValueError("per_boundary_sync_us must be non-negative")
+
     valid_fallbacks = sorted({i for i in fallback_indices if 0 <= i < num_layers})
-    if not valid_fallbacks:
+    cpu_layers = len(valid_fallbacks)
+    npu_layers = num_layers - cpu_layers
+    npu_offload_pct = round((npu_layers / float(num_layers)) * 100.0, 1)
+
+    if not valid_fallbacks or cpu_layers == num_layers:
         return {
             "num_partitions": 1,
             "num_transitions": 0,
+            "npu_layers": npu_layers,
+            "cpu_fallback_layers": cpu_layers,
+            "npu_offload_pct": npu_offload_pct,
             "transfer_ms": 0.0,
             "sync_ms": 0.0,
             "total_overhead_ms": 0.0,
         }
 
-    # Each contiguous CPU fallback island creates two transitions (NPU->CPU, CPU->NPU)
-    # unless it touches the start or end of the graph.
-    islands = 0
+    # Each contiguous CPU fallback island creates up to two transitions (NPU->CPU, CPU->NPU).
     prev = -2
     transitions = 0
     for idx in valid_fallbacks:
-        if idx != prev + 1:
-            islands += 1
-            if idx > 0:
-                transitions += 1
+        if idx != prev + 1 and idx > 0:
+            transitions += 1
         prev = idx
     for pos, idx in enumerate(valid_fallbacks):
         is_end_of_island = pos == len(valid_fallbacks) - 1 or valid_fallbacks[pos + 1] != idx + 1
@@ -265,6 +275,9 @@ def simulate_partition_fragmentation(
     return {
         "num_partitions": num_partitions,
         "num_transitions": transitions,
+        "npu_layers": npu_layers,
+        "cpu_fallback_layers": cpu_layers,
+        "npu_offload_pct": npu_offload_pct,
         "transfer_ms": round(transfer_sec * 1e3, 4),
         "sync_ms": round(sync_sec * 1e3, 4),
         "total_overhead_ms": round((transfer_sec + sync_sec) * 1e3, 4),

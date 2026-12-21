@@ -9,68 +9,146 @@ format:
     toc: false
 ---
 
-## Integer-Only GEMM & `INT32` Accumulator
+## Tại sao 1 outlier làm hỏng cả tensor?
+
+- Vector sạch `[-0.50, 0.00, 0.25, 1.00]` → `scale = 0.00787` (sai số `< 0.004`).
+- Thêm **1 outlier `28.0`** → `scale = 0.2205` (giá trị `0.25` mất `12%`, số nhỏ về **`0`**!).
+- **Thước đo `SQNR`:** **`+1 bit ≈ +6 dB`**; `>35 dB` rất sạch.
+
+::: {.notes}
+- Luôn bắt đầu bằng ví dụ 4 con số này trước khi viết công thức affine.
+- Nhấn mạnh đây là lý do phải có per-channel / group-wise và SmoothQuant.
+:::
+
+## `INT32` Accumulator & 4 Cross-Terms bất đối xứng
 
 $$
-Y = A B \approx (S_A S_B) \cdot \big(Q_A^{\text{int32}} \cdot Q_B^{\text{int32}}\big)
+(Q_A - Z_A)(Q_B - Z_B) =
+\underbrace{Q_A Q_B}_{\text{INT32 GEMM}}
+\underbrace{- Z_A \sum Q_B}_{\text{offline}}
+\underbrace{- Z_B \sum Q_A}_{\text{tốn runtime!}}
++ K Z_A Z_B
 $$
 
-- Với $K = 4{,}096$, tích cực đại của `INT8 × INT8` lên tới **`66,064,384`** → tràn ngay `INT16`, an toàn trong `INT32` (~`3.08%`).
-- Thực nghiệm `16×64 @ 64×32`: `SQNR = 38.66 dB`, `cos = 0.999932`.
+- **Ép weight đối xứng ($Z_B = 0$)** ⇒ xóa sạch phép cộng activation runtime!
+- `K = 4,096`: tích max `66,064,384` (tràn `INT16`, an toàn trong **`INT32`**).
 
 ::: {.notes}
-Giải thích sự khác nhau giữa symmetric INT8 (không cần zero-point) và asymmetric UINT8 (hợp sau ReLU).
+- Nhấn mạnh sự khác biệt giữa system-level cost của Z_A vs Z_B: Z_A chỉ nhân tổng cột weight tính sẵn lúc compile.
+- Kiểm chứng live: `int8_gemm_int32_accum` đạt SQNR 38.66 dB.
 :::
 
-## Activation Outliers & SmoothQuant
+## SmoothQuant `W8A8`: Cứu độ chính xác không tốn FLOPs
 
-- Transformer có kênh activation biên độ lớn gấp `20–30×`.
-- **SmoothQuant (`alpha=0.5`):** chuyển độ khó sang trọng số, không tốn thêm phép tính runtime.
-- Thực nghiệm repo: SQNR tăng **`30.61 dB → 41.26 dB`** (**+`10.65 dB`**), MSE giảm **`11.6×`**.
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+from edge_android.quantization import benchmark_smoothquant_w8a8
+
+rows = benchmark_smoothquant_w8a8(seed=42)
+fig, ax = plt.subplots(figsize=(7.6, 3.8))
+ax.plot([r["alpha"] for r in rows], [r["sqnr_db"] for r in rows], marker="o", lw=2.4, color="#1b9e77")
+best = max(rows, key=lambda r: r["sqnr_db"])
+ax.annotate(f"Đỉnh alpha=0.5\n{best['sqnr_db']:.2f} dB (+{best['sqnr_db']-rows[0]['sqnr_db']:.2f} dB)",
+            xy=(0.5, best["sqnr_db"]), xytext=(0.57, best["sqnr_db"] - 4.0),
+            fontsize=8.8, arrowprops=dict(arrowstyle="->", color="#1b9e77"))
+ax.set_xlabel("alpha (0 = độ khó ở activation, 1 = đẩy hết sang weight)")
+ax.set_ylabel("SQNR (dB)")
+ax.grid(True, alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Liên hệ nhanh với AWQ (bảo vệ 1% kênh salient), GPTQ (Hessian), và SpinQuant (learned orthogonal rotations).
+- Giải thích kỹ nhãn trục X: alpha=0 đẩy hết sang activation, alpha=1 đẩy hết sang weight, alpha=0.5 chia đều.
+- So sánh ngắn với AWQ (1% salient weights), GPTQ (Hessian), SpinQuant (learned orthogonal rotations).
 :::
 
-## ORT Quantization: Static QDQ vs Dynamic UINT8
+## ORT PTQ trên 64 mẫu eval held-out
 
-- **`mobile_conv` (Static INT8 QDQ):** `21.80 KB` (`2.73×`), `cos = 0.99968`, Top-1 = **`100.0%`**.
-- **`smol_mlp` (Dynamic UINT8):** `28.18 KB` (`3.61×`), `cos = 0.99977`, Top-1 = **`93.8%`**.
-- **Bài học:** Cosine đẹp **không** đảm bảo giữ nguyên Top-1!
+| Model / Mode | Size (KB) | Ratio | Cosine | KL Div | Top-1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `mobile_conv` Static INT8 QDQ | `21.80` | `2.73×` | `0.99990` | `0.00001` | **`98.44%`** |
+| `smol_mlp` Dynamic UINT8 | `28.18` | `3.61×` | `0.99980` | `0.00035` | **`98.44%`** |
+
+- **Lưu ý FP16 scale:** chặn dưới tại `np.finfo(float16).tiny` (`6.10e-5`) để tránh chia 0 / `NaN`!
 
 ::: {.notes}
-Nhắc học viên luôn calibrate bằng dữ liệu đại diện (có tiếng Việt, JSON, số) và dùng QAT nếu model < 0.5B tụt mạnh ở W4.
+- Nhấn mạnh: dùng Static QDQ cho Conv/NPU và Dynamic cho MatMul/MLP; calibrate bằng dữ liệu thật tiếng Việt có dấu.
+- Cả hai mô hình vượt ngưỡng chặt >= 95% trên 64 mẫu eval.
 :::
 
-## Cảnh báo Deprecation Bắt Buộc (2026)
+## Cảnh báo Deprecation Bắt Buộc (Android 15+)
 
-- **Android NNAPI:** Đã **chính thức deprecated từ Android 15 (API 35)** — không dùng `NnApiDelegate`.
-- **MediaPipe LLM (`tasks-genai`):** Chế độ **maintenance-only**.
-- **Đường chuẩn mới:** **LiteRT / LiteRT-LM** & **ExecuTorch 1.0**.
+- **Android NNAPI:** Chính thức **deprecated từ Android 15 (`API 35`)** — không dùng `NnApiDelegate`.
+- **MediaPipe LLM (`tasks-genai`):** Chỉ ở chế độ **maintenance-only**.
+- **Lộ trình 2026:** **LiteRT / LiteRT-LM** (`google()`) & **ExecuTorch 1.0** (`mavenCentral()`).
 
 ::: {.notes}
-Nhấn mạnh điểm này vì nhiều bài hướng dẫn trên mạng năm 2023–2024 vẫn khuyên dùng NnApiDelegate.
+- Rất nhiều blog năm 2023–2024 vẫn khuyên dùng NnApiDelegate — nhắc học viên cảnh giác khi copy code cũ.
+- Giải thích thêm ẩn dụ: Runtime = tổng thầu, Delegate/EP = đội thợ phần cứng (CPU/GPU/NPU).
 :::
 
-## Bản đồ 5 Runtime trên Android
+## Sơ đồ chọn 5 Runtime (2026)
 
-- **LiteRT / LiteRT-LM:** `.litertlm`, LLGuidance (JSON), ModelSync, CPU/GPU/NPU.
-- **ExecuTorch 1.0:** `.pte`, `torch.export`, XNNPACK + **KleidiAI**, **Qualcomm QNN**.
-- **ONNX Runtime / ORT GenAI:** `.onnx`, CI parity tốt, QDQ trưởng thành.
-- **`llama.cpp` / GGUF:** CPU NEON/KleidiAI + Vulkan, tích hợp C++ đơn giản.
-- **Android AICore (Gemini Nano):** system-managed, 0 MB download, không nạp custom weights.
+```{mermaid}
+flowchart LR
+    M["Model"] --> SLM{"SLM?"}
+    SLM -->|"Không cần custom"| AIC["AICore (0 MB)"]
+    SLM -->|"JSON + NPU/GPU"| LTLM["LiteRT-LM (.litertlm)"]
+    SLM -->|"PyTorch / QNN"| ET["ExecuTorch 1.0 (.pte)"]
+    SLM -->|"CPU/Vulkan gọn"| LCPP["llama.cpp (.gguf)"]
+    M -->|"Vision / Audio"| ORT["ORT / LiteRT"]
+```
 
 ::: {.notes}
-Dùng hàm `recommend_runtime()` trong Module 04 để chọn theo modality, fleet, và giới hạn APK.
+- Nhấn mạnh các điểm khác biệt về dung lượng `.so`: full ORT ~15–30 MB nên cần strip ops nếu APK chặt.
+- Litertlm-android nằm ở kho Google Maven `google()`, không phải Maven Central.
 :::
 
-## Thread Oversubscription trên big.LITTLE
+## Thread Oversubscription trên CPU
 
-- Thực nghiệm ORT CPU trên `mobile_conv`:
-  - `1 thread`: **`0.0145 ms`** (nhanh nhất)
-  - `8 threads`: **`0.0300 ms`** (chậm hơn **>2×**!)
-- **Quy tắc:** Ghim số luồng theo nhân Prime/Big (thường `2–4`), luôn đo thật bằng Perfetto.
+```{python}
+#| echo: false
+import tempfile
+from pathlib import Path
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.graph_export import build_mobile_conv_onnx
+from edge_android.runtimes import benchmark_ort_thread_scaling
+
+rng = np.random.default_rng(7)
+inp = rng.normal(0.0, 1.0, (1, 3, 32, 32)).astype(np.float32)
+with tempfile.TemporaryDirectory() as tmp:
+    p = build_mobile_conv_onnx(Path(tmp) / "c.onnx")
+    on = benchmark_ort_thread_scaling(p, inp, (1, 2, 4, 8), True)
+    off = benchmark_ort_thread_scaling(p, inp, (1, 2, 4, 8), False)
+ts = [int(r["threads"]) for r in on]
+fig, ax = plt.subplots(figsize=(7.6, 3.8))
+ax.plot(ts, [r["median_ms"] for r in on], marker="o", lw=2.0, color="#1b9e77", label="Arena ON (median)")
+ax.plot(ts, [r["p95_ms"] for r in on], marker="^", linestyle="--", color="#1b9e77", label="Arena ON (p95)")
+ax.plot(ts, [r["median_ms"] for r in off], marker="s", lw=2.0, color="#d95f02", label="Arena OFF (median)")
+ax.set_xticks(ts)
+ax.set_xlabel("intra_op_num_threads")
+ax.set_ylabel("Latency (ms, CPU host)")
+ax.legend(fontsize=8.2)
+ax.grid(True, alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Nhân Little chậm sẽ kéo toàn bộ barrier sync ở mỗi layer (straggler effect).
+- Con số ms phụ thuộc CPU chạy slide, nhưng xu hướng 8 threads chậm hơn 1–2 threads luôn rõ rệt trên model nhỏ.
+- Trên điện thoại big.LITTLE, ghim 2–4 threads (Prime + Big) và đặt allow_spinning=False để tiết kiệm pin.
+:::
+
+## Quy tắc mang về (Modules 03–04)
+
+1. **`+1 bit ≈ +6 dB SQNR`**; ép weight đối xứng ($Z_B=0$), dùng **SmoothQuant (`alpha=0.5`)** cho outlier.
+2. **Đừng quên `finfo(float16).tiny`** khi tự cài INT4.
+3. **Không dùng `NnApiDelegate`**; chọn đúng **LiteRT-LM / ExecuTorch 1.0 / ORT / `llama.cpp` / AICore**.
+4. **Đặt `2–4` threads** (Prime + Big) và theo dõi đỉnh bộ nhớ của `cpu_mem_arena`.
+
+::: {.notes}
+- Chuyển tiếp sang Slide 03: cấu trúc KV-cache của SLM & hệ điều hành Android.
 :::

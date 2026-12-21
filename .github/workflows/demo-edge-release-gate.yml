@@ -16,6 +16,7 @@ permissions:
 jobs:
   edge-release-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,12 +27,14 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --frozen
 
       - name: Resolve run date
         id: meta
+        env:
+          INPUT_RUN_DATE: ${{ inputs.run_date }}
         run: |
-          RUN_DATE="${{ inputs.run_date }}"
+          RUN_DATE="${INPUT_RUN_DATE}"
           if [ -z "$RUN_DATE" ]; then
             RUN_DATE="$(date -u +%Y-%m-%d)"
           fi

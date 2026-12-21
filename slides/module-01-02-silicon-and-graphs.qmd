@@ -1,5 +1,5 @@
 ---
-title: "Slide 01 — Mobile Silicon, Roofline & Graph Lowering"
+title: "Slide 01 — Silicon, Roofline & Graph Lowering"
 subtitle: "Module 01 & 02 · On-Device AI trên Android"
 format:
   revealjs:
@@ -9,65 +9,168 @@ format:
     toc: false
 ---
 
-## Tại sao FLOPs trên giấy đánh lừa bạn?
+## Tại sao giảm FLOPs vẫn chậm trên Android?
 
-- Điện thoại chia sẻ **Unified LPDDR4X/5/5X** (`25.6–68.0 GB/s` lý thuyết).
-- Không có quạt: công suất bền vững chỉ **`2.5–5.0 W`**.
-- **Hệ quả:** Model nhỏ chạy chậm nếu đọc/ghi bộ nhớ kém!
+- **Unified LPDDR** (`25.6–68.0 GB/s`) dùng chung cho CPU, GPU, NPU.
+- **Năng lượng (Horowitz, 2014):** đọc DRAM ngoài chip (`1,300–2,600 pJ`) đắt gấp hàng trăm lần phép nhân MAC (`< 4 pJ`).
+- **Ngân sách nhiệt không quạt:** chỉ duy trì **`2.5–5.0 W`** lâu dài.
 
 ::: {.notes}
-Nhấn mạnh khác biệt cơ bản với GPU H100 (HBM ~3 TB/s). Mọi quyết định model/quantization bắt đầu từ băng thông RAM và nhiệt độ.
+- Mở đầu bằng ẩn dụ kho hồ sơ cuối hành lang (LPDDR) vs mặt bàn làm việc nhỏ (SRAM/VTCM).
+- Hỏi lớp: "Vì sao nén trọng số INT4 giúp nhanh hơn trên điện thoại ngay cả khi phép nhân chưa chắc nhanh hơn 4×?"
+- Gợi ý chuyển sang slide Roofline.
 :::
 
 ## Mô hình Roofline: Decode vs Prefill
 
-$$
-\text{TPS}_{\max} \approx \frac{\text{BW}_{\text{eff}}}{\text{Bytes}_{\text{weights}} + \text{Bytes}_{\text{KV-cache}}}
-$$
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.roofline import estimate_roofline_metrics
+from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
-- **Decode (`M=1`, INT4 `g=64`):** $I \approx 3.72\text{–}3.75$ FLOPs/byte → **100% memory-bound**.
-- **Prefill (`S=512`):** $I \approx 250.6\text{–}668.7$ FLOPs/byte → **compute-bound**.
+ai_grid = np.logspace(0.0, 3.6, 200)
+fig, ax = plt.subplots(figsize=(7.8, 4.1))
+for did, color in [("android_low_4gb", "#d95f02"), ("android_mid_6gb", "#1b9e77"), ("android_flagship_12gb", "#7570b3")]:
+    dev = DEVICE_PROFILES[did]
+    ax.loglog(ai_grid, np.minimum(dev.peak_compute_tflops * 1e3, dev.effective_decode_bw_gbps * ai_grid), color=color, lw=2.0, label=dev.display_name)
+mid = DEVICE_PROFILES["android_mid_6gb"]
+for mn in ("SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B"):
+    m = estimate_roofline_metrics(SMOL_MODEL_SPECS[mn], mid, seq_len=512)
+    ax.scatter([m["decode_ai"]], [mid.effective_decode_bw_gbps * float(m["decode_ai"])], color="#222", s=55, zorder=5)
+    ax.scatter([m["prefill_ai"]], [min(mid.peak_compute_tflops * 1e3, mid.effective_decode_bw_gbps * float(m["prefill_ai"]))], color="#e7298a", marker="^", s=65, zorder=5)
+ax.set_xlabel("Arithmetic Intensity (FLOPs / byte)")
+ax.set_ylabel("GFLOPs / s")
+ax.legend(fontsize=8.0, loc="lower right")
+ax.grid(True, which="both", alpha=0.22)
+fig.tight_layout()
+plt.show()
+```
 
 ::: {.notes}
-Chỉ ra rằng INT4 giúp tăng tốc decode gần tuyến tính vì cắt số byte đi qua bus LPDDR, không phải vì phép tính rẻ hơn.
+- Decode (chấm đen, AI ~3.2–3.7) nằm hoàn toàn bên trái — bị chặn bởi băng thông LPDDR.
+- Prefill (tam giác hồng, AI ~1,364–1,685) nằm sát vùng đỉnh phẳng — bị chặn bởi tính toán.
+- Nhắc dùng đúng đơn vị: 1 MiB = 1.048576 MB khi chia cho GB/s.
 :::
 
-## Effective BPW & Bẫy Vocab Lớn
+## Ví dụ tính nhẩm `TPS_max` trong 2 dòng
 
-- `INT4 g=32` (scale FP16): **`4.500 bpw`** (+12.5% so với 4-bit thuần).
-- `INT4 g=64` (scale FP16): **`4.250 bpw`** (+6.25%).
-- `Gemma-3-1B` (`vocab=262,144`): riêng tied embedding chiếm **`30.2%`** tổng tham số!
+:::: {.columns}
+::: {.column width="52%"}
+**`Qwen2.5-0.5B` (INT4 `g=64`) trên Mid 6 GB:**
+
+1. `4.25 bpw` × `494M` ≈ `262.5 MB` + `KV 6.3 MB` ≈ **`268.7 MB`**.
+2. `30,800 MB/s ÷ 268.7 MB` ≈ **`114.6 tok/s`**.
+:::
+::: {.column width="48%"}
+**Lưu ý ẩn:**
+
+- `INT4 g=32` = **`4.500 bpw`**
+- `INT4 g=64` = **`4.250 bpw`**
+- `Gemma-3-1B` embedding = **`30.2%`** tổng tham số!
+:::
+::::
 
 ::: {.notes}
-Vocab lớn giảm số token tiếng Việt nhưng làm phình trọng số embedding và matmul lm_head ở mỗi bước decode.
+- Khuyến khích học viên tự tính nhẩm cho model 1.5B trên máy 4 GB (~19.9 tok/s trần lý thuyết).
+- Lưu ý: đây là trần lý thuyết, thực tế bị trừ tiếp overhead phần mềm & hạ xung nhiệt.
 :::
 
-## Graph Fusion trên ONNX Runtime
+## Đoán nhanh trước khi chạy demo!
 
-- **`DISABLE_ALL`:** `12` nodes (`59.62 KB`).
-- **`ENABLE_BASIC`:** `9` nodes (`58.24 KB`, xóa sạch 3 node `BatchNormalization`).
-- **`ENABLE_ALL`:** `8` nodes (`58.57 KB`, `max_abs_diff = 1.79e-07`).
+> Trên mạng **24 layer**, cả hai phương án đều có **3 layer** rơi về CPU:
+> - **A:** `[10, 11, 12]` (liên tiếp)
+> - **B:** `[4, 12, 20]` (rải rác)
+>
+> **Phương án B tốn overhead gấp mấy lần phương án A?**
 
-::: {.notes}
-Nhắc học viên: không đóng gói model ENABLE_ALL build trên laptop x86/Apple Silicon để ship thẳng lên Android arm64 (do NchwcTransformer).
+::: {.fragment}
+**Đáp án: `3×`!** (`6` transitions = `0.97 ms` vs `2` transitions = `0.32 ms`).
 :::
 
-## Cái bẫy NPU ↔ CPU Fallback Ping-Pong
+::: {.notes}
+- Dừng 20 giây cho lớp đoán trước khi bấm hiện đáp án.
+- Giải thích: mỗi đảo CPU tách biệt tạo 2 biên chuyển tiếp NPU↔CPU (DMA flush + barrier sync).
+:::
 
-- 0 fallback → `1` partition (`0.00 ms` overhead).
-- 3 fallback rải rác → `7` partitions / `6` transitions (`0.97 ms`).
-- 12 fallback xen kẽ → `24` partitions / `23` transitions (**`3.72 ms`**).
+## Lowering Pipeline & `Conv + BN` Fusion
+
+```{mermaid}
+flowchart LR
+    PT["PyTorch Eager"] -->|"torch.export + Dim"| IR["ONNX / Edge IR"]
+    IR -->|"Conv+BN Fusion"| OPT["Optimized Graph"]
+    OPT -->|"Partitioner"| PART["NPU + CPU Islands"]
+    PART -->|"mmap align"| BIN[".tflite / .pte / .gguf"]
+```
+
+- `DISABLE_ALL` (`12` nodes) → `ENABLE_BASIC` (`9` nodes, **xóa 3 node BN**, `max_diff = 1.49e-07` ở `seed=42`).
+- **Cấm ship** `ORT_ENABLE_ALL` build trên laptop x86 sang Android `arm64-v8a`!
 
 ::: {.notes}
-Nếu bắt buộc fallback CPU, hãy gom cụm liên tiếp để giảm số biên chuyển tiếp DMA/sync.
+- Cho thấy ví dụ 1D: Conv(×2) rồi BN(×3+1) gộp thành 1 phép toán ×6+1 không tốn RAM trung gian.
+- Nhắc về `NCHW` (PyTorch) vs `NHWC` (mobile NEON/NPU) — nguyên nhân gây node `Transpose`.
+:::
+
+## Chi phí NPU ↔ CPU Fallback Ping-Pong
+
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+from edge_android.graph_export import simulate_partition_fragmentation
+
+counts = [0, 1, 2, 3, 4, 6, 8, 12]
+tr, sy = [], []
+for c in counts:
+    fbs = list(range(1, 24, max(1, 24 // c)))[:c] if c > 0 else []
+    r = simulate_partition_fragmentation(24, fbs, 1024 * 1024)
+    tr.append(float(r["transfer_ms"]))
+    sy.append(float(r["sync_ms"]))
+x = list(range(len(counts)))
+fig, ax = plt.subplots(figsize=(7.6, 3.9))
+ax.bar(x, tr, label="Transfer (DMA/LPDDR)", color="#2b8cbe")
+ax.bar(x, sy, bottom=tr, label="Barrier sync (120 us/trans)", color="#de2d26")
+for xi, a, b in zip(x, tr, sy, strict=True):
+    ax.text(xi, a + b + 0.08, f"{a+b:.2f}", ha="center", fontsize=8)
+ax.axhline(5.0, color="#444", linestyle="--", lw=1.1, label="Model latency 5.0 ms")
+ax.set_xticks(x)
+ax.set_xticklabels([str(c) for c in counts])
+ax.set_xlabel("Số layer fallback xen kẽ (mạng 24 layer)")
+ax.set_ylabel("Overhead (ms)")
+ax.legend(fontsize=8.2)
+ax.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+::: {.notes}
+- Nhấn mạnh cột 12 fallback xen kẽ: riêng overhead đã 3.72 ms — chiếm gần 75% một model 5 ms!
+- Nếu bắt buộc fallback CPU, hãy gom cụm liên tiếp thay vì rải đều.
 :::
 
 ## Binary Formats & `mmap()` Zero-Copy
 
-- **`.tflite` / `.litertlm` / `.pte` (FlatBuffers)** & **`.gguf`**: rất hợp `mmap()`.
-- Clean file-backed pages giúp OS reclaim khi thiếu RAM thay vì bị `lmkd` kill.
-- Lưu ý **16 KB Page Size** (Android 15+): một section `100,000 B` tốn đuôi trang `12.81%` vs `2.34%` ở `4 KB`.
+| Định dạng | Serialization | `mmap()` | Dùng tốt nhất |
+| --- | --- | :---: | --- |
+| `.onnx` | Protobuf | Hạn chế | CI, QDQ quantization |
+| `.tflite` / `.litertlm` | FlatBuffers | **Rất tốt** | LiteRT / LiteRT-LM |
+| `.pte` | FlatBuffers | **Rất tốt** | ExecuTorch 1.0 |
+| `.gguf` | KV + aligned | **Rất tốt** | `llama.cpp` |
+
+- `100,000 B` section: đuôi trang `4 KB` = `2.34%` vs **`16 KB` = `12.81%`**.
 
 ::: {.notes}
-Mở đầu chuyển sang Module 03: làm sao nén weights xuống INT8/INT4 mà không phá nát chất lượng.
+- Giải thích FlatBuffers đọc thẳng offset mà không cần giải nén vào JVM/native heap.
+- Kết nối sang Slide 02: làm sao giảm trọng số xuống INT8/INT4 mà không làm hỏng độ chính xác.
+:::
+
+## Quy tắc mang về (Modules 01–02)
+
+1. **Decode ($B=1$) = Memory-bound**; năng lượng DRAM đắt gấp hàng trăm lần MAC.
+2. **Tính đủ `effective_bpw`** (`INT4 g=64 = 4.25 bpw`) & **tỷ trọng embedding**.
+3. **Luôn fuse `Conv+BN`**, gom cụm CPU fallback & **không ship `ORT_ENABLE_ALL` chéo kiến trúc**.
+4. **Ưu tiên `mmap()`** trên FlatBuffers / GGUF.
+
+::: {.notes}
+- Dành 2 phút tóm tắt và mở Q&A ngắn trước khi chuyển sang Module 03.
 :::

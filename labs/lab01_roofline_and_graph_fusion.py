@@ -1,4 +1,4 @@
-"""Lab 01: Roofline modeling for 6 smol models + ORT Conv+BN graph fusion & partitioning."""
+"""Lab 01: Roofline modeling for 6 SLMs + ORT Conv+BN graph fusion & partitioning."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
 def main() -> None:
     print("=== Lab 01: Mobile Roofline (INT4 g=64, KV FP16, S=512) ===")
+    print(f"  {'Model':<13} {'Emb%':>5} {'W(MiB)':>6} {'DecAI':>6} {'PreAI':>6} {'Mid tok/s':>10}")
+    print("  " + "-" * 52)
     for name, spec in SMOL_MODEL_SPECS.items():
         _, emb_ratio = compute_embedding_share(spec)
         mid = estimate_roofline_metrics(
@@ -30,9 +32,8 @@ def main() -> None:
             group_size=64,
         )
         print(
-            f"  {name:<13} | embed={emb_ratio * 100:>4.1f}% | w={mid['weight_mib']:>5.1f} MiB "
-            f"| dec_AI={mid['decode_ai']:>4.2f} ({mid['decode_bound_type']}) "
-            f"| mid_ceiling={mid['decode_tps_ceiling']:>5.1f} tok/s"
+            f"  {name:<13} {emb_ratio * 100:>4.1f}% {mid['weight_mib']:>6.1f} "
+            f"{mid['decode_ai']:>6.2f} {mid['prefill_ai']:>6.0f} {mid['decode_tps_ceiling']:>10.1f}"
         )
 
     rng = np.random.default_rng(42)
@@ -50,9 +51,20 @@ def main() -> None:
         assert int(rows[1]["num_nodes"]) < int(rows[0]["num_nodes"])
 
     frag = simulate_partition_fragmentation(24, list(range(1, 24, 2)), activation_bytes=1024 * 1024)
+    all_cpu = simulate_partition_fragmentation(24, list(range(24)), activation_bytes=1024 * 1024)
     align_16k = compute_mmap_page_alignment(100_000, page_size=16384)
-    print(f"\n=== Fragmentation (12 alternating fallbacks) ===\n  {frag}")
-    print(f"=== mmap 16 KB alignment (100,000 B) ===\n  {align_16k}")
+    print(
+        f"\n=== Fragmentation ===\n"
+        f"  12 alternating: NPU={frag['npu_offload_pct']}% | parts={frag['num_partitions']} "
+        f"| overhead={frag['total_overhead_ms']:.4f} ms\n"
+        f"  24 all CPU    : NPU={all_cpu['npu_offload_pct']}% | parts={all_cpu['num_partitions']} "
+        f"| overhead={all_cpu['total_overhead_ms']:.4f} ms"
+    )
+    print(
+        f"=== mmap 16 KB alignment (100,000 B) ===\n"
+        f"  pages={align_16k['num_pages']} | aligned={align_16k['aligned_bytes']} B "
+        f"| waste={align_16k['waste_bytes']} B ({align_16k['waste_pct']:.2f}%)"
+    )
     print("\nLab 01 PASSED.")
 
 

@@ -1,0 +1,116 @@
+---
+title: "Slide 05 — Dev Workflow A–Z & Simulator 0 Đồng"
+subtitle: "Module 09 · On-Device AI trên Android"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    transition: fade
+    toc: false
+---
+
+## Có cần mua điện thoại Android để bắt đầu không?
+
+- **KHÔNG!** Khoảng `80%` lỗi (graph, quant, JSON, UTF-8, JNI `nullptr`, `16 KB`, R8) bắt được **miễn phí**.
+- **Quy tắc vàng:** *đừng bao giờ tin số `ms` / `tok/s` từ Android Emulator!*
+
+::: {.notes}
+- Giúp người mới tự tin bắt tay làm ngay bằng laptop hiện có.
+- Phân tách rõ test chức năng (AVD) vs đo hiệu năng/nhiệt thật (Device Streaming / QAI Hub).
+:::
+
+## 4 vòng lặp phát triển từ nhanh nhất đến thật nhất
+
+```{mermaid}
+flowchart LR
+    L1["1. Host Python CI<br/>(~5s · 0 đồng)"] --> L2["2. NDK CLI + smoke<br/>(~30s · 0 đồng)"]
+    L2 --> L3["3. AVD 16 KB<br/>(~2 phút · 0 đồng)"]
+    L3 --> L4["4. Cloud Free Tier<br/>(Device Stream · QAI Hub · Test Lab)"]
+```
+
+::: {.notes}
+- Nêu rõ mỗi vòng lặp chỉ chạy khi vòng trước đã xanh — tiết kiệm tối đa thời gian debug và quota cloud.
+:::
+
+## Phạm vi kiểm thử của 5 nền tảng miễn phí
+
+```{python}
+#| echo: false
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.dev_workflow import SIMULATOR_AND_FARM_CATALOG
+
+caps = ["tests_ui_lifecycle", "tests_jni_ndk", "tests_16kb_page", "real_npu", "real_latency_valid"]
+cap_labels = ["UI/Lifecycle", "JNI/NDK", "16 KB Page", "Real NPU", "Valid ms/tok-s"]
+env_labels = ["Host CI", "AVD 16 KB", "Device Stream", "QAI Hub", "Test Lab Spark"]
+mat = np.array([[1 if e[c] else 0 for c in caps] for e in SIMULATOR_AND_FARM_CATALOG], dtype=float)
+fig, ax = plt.subplots(figsize=(7.6, 3.6))
+ax.imshow(mat, cmap="YlGn", vmin=0, vmax=1.2, aspect="auto")
+ax.set_xticks(range(len(cap_labels)))
+ax.set_xticklabels(cap_labels, fontsize=9)
+ax.set_yticks(range(len(env_labels)))
+ax.set_yticklabels(env_labels, fontsize=9)
+for i in range(mat.shape[0]):
+    for j in range(mat.shape[1]):
+        ax.text(j, i, "YES" if mat[i, j] > 0.5 else "NO", ha="center", va="center", fontsize=8.8, fontweight="bold")
+fig.tight_layout()
+plt.show()
+```
+
+::: {.notes}
+- Chỉ vào ô Real NPU & Valid ms/tok-s: chỉ Device Streaming, Qualcomm AI Hub, và Firebase Test Lab có máy thật!
+- Nhắc lại quota: Device Streaming ~30 min/tháng/project (Spark); Test Lab 10 ảo + 5 thật/ngày (reset 00:00 PST).
+:::
+
+## Chạy thật `edge_cli_smoke` trên AVD 16 KB
+
+- **Bẫy cũ:** `.so` không thể execute trực tiếp trong `adb shell`!
+- **Đúng:** cross-compile **`edge_cli_smoke.cpp`** → `adb push` → `chmod +x` → chạy thật:
+  - `edge_cli_smoke | sysconf(_SC_PAGESIZE)=16384 | dot=64.00 | status=PASS`
+- **Verify ELF 16 KB:** dùng **`llvm-readelf -lW`** hoặc **`llvm-objdump -p`** (`0x4000` / `2**14`).
+
+::: {.notes}
+- Nhấn mạnh GNU `readelf -l` thiếu cờ `-W` sẽ ngắt `LOAD` thành 2 dòng làm regex ngây thơ bị sai.
+- Parser trong `dev_workflow.py` đã hỗ trợ cả 3 định dạng (`-lW`, 2-line GNU, `objdump -p`).
+:::
+
+## Giả lập `onTrimMemory`, nhiệt độ & debug native
+
+```bash
+# Android 14+: test UI_HIDDEN (KHÔNG unload) vs BACKGROUND (unload sạch)
+adb shell am send-trim-memory dev.tuandung222.edgeai UI_HIDDEN
+adb shell am send-trim-memory dev.tuandung222.edgeai BACKGROUND
+
+# Quá nhiệt SEVERE (3) + bắt buộc reset!
+adb shell cmd thermalservice override-status 3
+adb shell cmd thermalservice reset
+
+# Giải mã crash C++ (tombstone)
+adb logcat -d | "$ANDROID_NDK_HOME/ndk-stack" -sym build-android
+```
+
+::: {.notes}
+- Với máy thật USB, khuyên học viên cài `scrcpy` để chiếu màn hình điện thoại mượt lên laptop.
+- Android Studio Dual (Java + Native) debugger đặt được breakpoint LLDB thẳng vào `jni_bridge.cpp`.
+:::
+
+## Mẹo dùng Qualcomm AI Hub & Device Streaming hiệu quả
+
+- **`uv run --with qai-hub`:** cài sạch không làm nặng `pyproject.toml`.
+- Hoàn thiện UI/JNI/unit test trên **AVD local** trước.
+- Chỉ mở **Device Streaming (~30 phút/tháng)** khi đã có APK release `arm64-v8a` hoàn chỉnh để kéo **Perfetto trace & `dumpsys meminfo`** về máy phân tích offline.
+
+::: {.notes}
+- Nhắc lại thiết bị Device Streaming tự wipe và factory reset sau khi ngắt kết nối — luôn `adb pull` trace trước khi tắt!
+:::
+
+## Tổng kết khóa học
+
+1. **Nguyên lý trước công cụ:** Roofline, Horowitz energy, `effective_bpw`, `GQA/MQA`.
+2. **Chất lượng thật:** `SmoothQuant`, `cross-terms`, `top-1 flip`, tiếng Việt `NFC` & `UTF-8`.
+3. **Production Android 2026:** `LiteRT-LM` / `ExecuTorch 1.0`, `16 KB`, `R8`, `ai-pack`, `TRIM_MEMORY_BACKGROUND`, `SHA-256`.
+4. **Dev thông minh:** 4 vòng lặp 0 đồng + **fail-closed CI**.
+
+::: {.notes}
+- Cảm ơn học viên và mời tự chạy `make test && make labs && make capstone` tại máy cá nhân.
+:::

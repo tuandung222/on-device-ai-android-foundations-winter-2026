@@ -1,115 +1,148 @@
 ---
-title: "Module 05 — Smol LM Systems: Prefill, Decode & KV-Cache"
-subtitle: "GQA/MQA, Sliding Window, bài toán Vocab lớn, Static Ring-Buffer KV-Cache & Constrained Decoding"
+title: "Module 05 — Hệ thống SLM: Prefill, Decode & KV-Cache"
+subtitle: "GQA/MQA, Sliding Window, Attention Sinks + RoPE, Static Ring-Buffer, Chunked Prefill & UTF-8 Streaming"
 ---
 
-> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Module 01, 03 · **Môi trường** CPU (Python 3.12, `numpy`, `matplotlib`)
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 01](01-mobile-silicon-roofline.qmd), [03](03-quantization-engineering.qmd) · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Tính chính xác dung lượng **KV-cache** của bất kỳ kiến trúc Transformer nào (MHA, **GQA**, **MQA** và **Sliding-Window Attention**) và chỉ ra thời điểm KV-cache phình ngang ngửa trọng số.
-- Hiểu sâu cơ chế **Chunked Prefill** (TTFT), **Autoregressive Decode** (TPOT), chi phí **vocab lớn** (`151k–262k`) trên smol models, **Prompt Caching**, **Constrained Decoding (JSON)** và **Multi-Token Prediction / Speculative Decoding**.
-- Tự cài đặt và benchmark 4 đường decode trên mini-GQA: **Naive recompute $O(S^2)$** vs **Dynamic `np.concatenate`** vs **Static Ring-Buffer FP32** vs **Static Ring-Buffer INT8 KV-cache**.
+- Tính chính xác dung lượng **KV-cache** cho **MHA**, **GQA**, **MQA** và **hybrid sliding-window** (`Gemma-3-1B`), hiểu rõ tác động của **`vocab_size` lớn** (`151k–262k`).
+- Phân biệt rạch ròi **`TTFT`** (Time To First Token — pha Prefill) và **`TPOT`** (Time Per Output Token — pha Decode), nắm công thức tiết kiệm peak RAM của **Chunked Prefill** và kỳ vọng speedup của **Speculative Decoding**.
+- Cài đặt **Static Ring-Buffer KV-cache** giữ đúng thứ tự thời gian kèm **Attention Sinks** (Xiao et al., ICLR 2024) và lượng tử hóa **INT8 KV-cache** (scales FP16 theo từng `KV head`).
+- Xử lý an toàn **streaming UTF-8 tiếng Việt** (không vỡ ký tự đa byte thành `U+FFFD`).
 :::
 
-## 1. Đặt vấn đề: Khi ngữ cảnh dài biến RAM của SLM thành quả bom nổ chậm
+*Cầu nối từ Module 04:* Sau khi chọn xong runtime, ta mổ xẻ chính vòng lặp sinh văn bản của SLM trên Android — nơi **KV-cache dài** và **cấp phát lại bộ nhớ** âm thầm chiếm hết RAM khả dụng.
 
-Ở Module 01, bạn thấy weights là yếu tố chính giới hạn băng thông decode ở ngữ cảnh ngắn (`seq_len=512`). Nhưng khi sản phẩm trên Android cho phép **tóm tắt email dài, chat nhiều lượt, hay local RAG** (`seq_len=2048–4096`), hai chi phí bị xem nhẹ sẽ bật lên thống trị:
+## 1. Tại sao ngữ cảnh dài lại dễ làm quá tải RAM trên Android?
 
-1. **KV-cache nổ theo chiều dài chuỗi $S$:** Nếu chọn nhầm kiến trúc còn dùng **Multi-Head Attention (MHA)** thuần (`n_kv = n_q`), riêng KV-cache có thể tốn gần `800 MiB` ở `4K` context — đủ để đẩy máy `4–6 GiB` vào tầm bắn của `lmkd`.
-2. **Reallocation rác trong decode loop:** Mỗi token mới gọi `concat()` sẽ sao chép lại toàn bộ lịch sử K/V cũ sang vùng nhớ mới, gây phân mảnh allocator C++ và tốn băng thông LPDDR gấp nhiều lần mức cần thiết.
+Ở ngữ cảnh ngắn (`seq_len = 512`), trọng số là phần nặng nhất. Nhưng khi ứng dụng Android hỗ trợ **tóm tắt văn bản dài, chat nhiều lượt, hoặc local RAG (`2K–4K` tokens)**, hai chi phí bùng phát:
+1. **KV-cache tăng tuyến tính theo chiều dài chuỗi $S$:** Nếu dùng mô hình vẫn giữ **Multi-Head Attention (MHA)** (`n_kv = n_q`), riêng KV-cache ở `4K` context có thể lên tới **`768 MiB`** — gần bằng cả tệp trọng số!
+2. **Reallocation lặp lại trong decode loop:** Nếu cứ mỗi token mới lại gọi `np.concatenate()` / `std::vector::push_back` gây cấp phát mới, bộ nhớ cũ và mới cùng tồn tại và phải sao chép $O(S^2)$ bytes qua LPDDR.
 
-## 2. Bản chất kỹ thuật: Kiến trúc GQA/MQA, KV-Cache Math & Tối ưu Decode
+## 2. Bản chất kỹ thuật: GQA/MQA, Ring-Buffer, Attention Sinks & RoPE
 
-### 2.1 Công thức KV-cache chính xác cho $B = 1$
+### 2.1 Trực giác `MHA` vs `GQA` vs `MQA` & Công thức KV-cache
 
-Với $L$ layer, $n_{\text{kv}}$ đầu key/value, chiều mỗi head $d_{\text{head}}$, độ dài ngữ cảnh $S$, và độ rộng lưu trữ $b_{\text{kv}}$ byte/phần tử (hệ số `2` cho cặp `K` và `V`):
+Trong attention tự hồi quy, mỗi token cũ chỉ cần giữ lại cặp vector Key (`K`) và Value (`V`) để không phải chiếu lại ma trận $W_K, W_V$ ở mọi bước sau:
+- **MHA** (`SmolLM2-1.7B`): `32 Q head : 32 KV head` — mỗi Q head có riêng 1 KV head (tốn RAM nhất).
+- **GQA** (`Qwen2.5-0.5B`, Ainslie et al., 2023): `14 Q head : 2 KV head` — 7 Q head dùng chung 1 KV head (cắt KV-cache **`7×`**).
+- **MQA** (`Gemma-3-1B`): `4 Q head : 1 KV head` — toàn bộ Q head dùng chung 1 KV head (cắt KV-cache **`4×`**, kết hợp **sliding window** cắt thêm gấp nhiều lần!).
+
+Với $L$ layer, $n_{\text{kv}}$ KV head, chiều mỗi head $d_{\text{head}}$, độ dài $S$, và $b_{\text{kv}}$ byte/phần tử (hệ số `2` cho `K` và `V`):
 
 $$
 \text{Bytes}_{\text{KV}} = 2 \cdot L \cdot n_{\text{kv}} \cdot d_{\text{head}} \cdot S \cdot b_{\text{kv}}
 $$
 
-Đối với **Gemma-3-1B** (hybrid **local sliding-window `W=512`** và **global full-context**): theo cấu hình `local_to_global_ratio=5` (tức mỗi layer thứ 6 là global: 4 global + 22 local trong 26 layer), công thức trở thành:
+Với mô hình lai **local sliding-window `W`** + **global** (`Gemma-3-1B`: `4` global + `22` local theo Gemma Team, 2025):
 
 $$
 \text{Bytes}_{\text{KV}}^{\text{hybrid}} = 2 \cdot n_{\text{kv}} \cdot d_{\text{head}} \cdot b_{\text{kv}} \cdot \Big( L_{\text{global}} \cdot S + L_{\text{local}} \cdot \min(S, W) \Big)
 $$
 
-Sức mạnh của **GQA** (Ainslie et al., 2023) và **MQA** nằm trực tiếp ở tỷ số $n_q / n_{\text{kv}}$: giảm $n_{\text{kv}}$ từ `32` xuống `2` hoặc `1` cắt cả dung lượng RAM lẫn lưu lượng đọc KV-cache mỗi token xuống `16×–32×`!
+*Ví dụ tính tay nhanh (`Qwen2.5-0.5B`, `L=24, n_kv=2, d_head=64`, FP16 `b_kv=2`, `S=4096`):*  
+Mỗi token mỗi layer = $2 \times 2 \times 64 \times 2 = 512\text{ B}$. Nhân `24 × 4,096` = `50,331,648 B` = **`48.0 MiB`**!
 
-### 2.2 Vòng đời Prefill, Chunked Prefill & Static Ring-Buffer Decode
+### 2.2 Vòng lặp Chunked Prefill → Static Ring-Buffer KV-Cache → Decode
 
 ```{mermaid}
 flowchart LR
-    P["Prompt (S tokens)"] --> C["Chunked Prefill<br/>(chia chunk 64–256 token để giữ UI mượt)"]
-    C -->|"Ghi một lần vào slot tĩnh"| KV["Static Ring-Buffer KV-Cache<br/>(cấp phát 1 lần · 0 realloc)"]
-    KV --> D["Decode Step t (M=1 token)<br/>Đọc K/V từ buffer + tính GQA"]
-    D -->|"Ghi slot t mod S_max"| KV
-    D --> S["Sampler / LLGuidance JSON<br/>(tokenization C++/Rust)"]
+    P["Prompt (S tokens)"] --> CP["Chunked Prefill (TTFT)<br/>Cắt chunk C = 128-256 tokens"]
+    CP --> KV["Static Ring-Buffer KV-Cache<br/>[0..sinks) ghim cố định · [sinks..S_max) xoay FIFO"]
+    KV --> D["Decode Step (TPOT, M=1)<br/>Đọc KV + ghi 1 slot mới"]
+    D --> S["Sampler / LLGuidance JSON<br/>+ Incremental UTF-8 Decoder"]
     S -->|"Token mới"| D
 ```
 
-Năm kỹ thuật hệ thống bắt buộc phải biết khi đưa SLM lên Android:
+Bốn kỹ thuật sản xuất quan trọng:
 
-1. **Chunked Prefill (TTFT control):** Ném 2,000 token prompt một lần làm nóng máy đột ngột và tăng peak activation RAM (và có thể chạm giới hạn shape tĩnh trên NPU). Chia prompt thành chunk `128–256` token giúp giữ activation nhỏ gọn và cho phép **hủy (cancel)** giữa chừng nếu user gõ tiếp.
-2. **IO-Aware Attention (FlashAttention mindset):** Dù FlashAttention (Dao et al., 2022) sinh ra cho GPU HBM/SRAM, nguyên lý *tiling để không ghi ma trận $S \times S$ ra bộ nhớ chậm* áp dụng trực tiếp cho NPU VTCM và mobile GPU shared memory.
-3. **Static Ring-Buffer KV-cache:** Cấp phát sẵn `[max_seq_len, n_kv, d_head]` đúng 1 lần khi tạo session. Khi chạy không bao giờ `malloc`/`concat` nữa. Khi đạt `max_seq_len`, con trỏ ghi vòng lại (hoặc giữ *attention sink* tokens đầu + sliding window).
-4. **Prompt Caching (System Prompt Reuse):** Với app trợ lý hay tool-calling có system prompt cố định 250 token, lưu lại trạng thái KV-cache của prefix giúp lần mở app thứ hai cắt gần như toàn bộ TTFT!
-5. **Constrained Decoding & Speculative Decoding / MTP:**
-   - **Constrained Decoding (ví dụ LLGuidance trong LiteRT-LM):** Che mặt nạ (`mask`) các token vi phạm JSON schema ngay ở tầng sampling — đảm bảo output hợp lệ 100% mà không tốn retry tốn pin.
-   - **Speculative Decoding / Multi-Token Prediction (Leviathan et al., 2023):** Dùng draft đầu nhỏ dự đoán vài token rồi verify song song trong 1 forward pass — kéo thao tác decode thoát khỏi giới hạn $M=1$ của Roofline!
+1. **Chunked Prefill (kiểm soát `TTFT` & peak RAM):** Đẩy 1 lần `2,048` token tạo ma trận attention tạm $O(S^2)$ và MLP scratch $O(S \cdot d_{\text{ff}})$. Chia thành từng chunk `C = 128–256` token giảm peak attention scratch từ $O(S^2) \to O(C \cdot S)$ và MLP scratch xuống $C/S$, đồng thời cho phép hủy giữa chừng nếu user gõ tiếp.
+2. **IO-Aware Tiling (FlashAttention mindset):** Dù FlashAttention (Dao et al., 2022) thiết kế cho GPU HBM/SRAM, nguyên lý *tính softmax theo tile để không ghi ma trận $S \times S$ ra bộ nhớ chậm* áp dụng trực tiếp cho SRAM/VTCM của NPU và mobile GPU.
+3. **Attention Sinks & Tương tác `RoPE` khi xoay vòng (Xiao et al., ICLR 2024):** Khi `step >= max_seq_len`, một ring-buffer ngây thơ dùng `step % max_seq_len` sẽ **ghi đè lên token `0` (BOS)** — vốn thường hấp thụ lượng lớn trọng số softmax ("attention sink"), khiến chất lượng mô hình sụp đổ ngay lập tức! Giải pháp chuẩn **StreamingLLM** là:
+   - **Ghim cố định `[0..sinks)`** (thường `1–4` token đầu).
+   - **Xoay vòng FIFO** phần `[sinks..max_seq_len)` theo đúng **thứ tự thời gian**.
+   - Lưu ý **RoPE (Rotary Position Embedding):** Nếu cache vector `K` đã quay vị trí (*post-RoPE*), sau khi loại bỏ token cũ bạn cần gán lại vị trí tương đối liên tục trong cache (hoặc cache *pre-RoPE `K`* rồi áp dụng góc quay theo vị trí cache) để tránh lỗ hổng khoảng cách!
+4. **Speculative Decoding / Multi-Token Prediction (Leviathan et al., 2023):** Dùng draft head / draft model nhỏ đề xuất $\gamma$ token nháp rồi target model xác minh song song trong 1 forward pass. Với tỷ lệ chấp nhận mỗi token $\alpha \in [0, 1)$, số token trung bình mỗi vòng là:
+   $$
+   \mathbb{E}[\tau] = \frac{1 - \alpha^{\gamma + 1}}{1 - \alpha}
+   $$
+   Nếu $\gamma = 4$ và $\alpha = 0.7$, mỗi lượt đọc trọng số qua LPDDR sinh trung bình **`~2.77` token** thay vì `1` — kéo thao tác decode thoát khỏi giới hạn $M=1$!
 
-::: {.callout-warning}
-## Cái giá ẩn của Tokenizer & Vocab khổng lồ trên Android
-- **Vocab `151k–262k`:** Giúp hỗ trợ đa ngôn ngữ (bao gồm tiếng Việt tốt hơn — ít token/từ hơn!) nhưng làm `embed_tokens` chiếm **27.6% (`Qwen2.5-0.5B`)** tới **30.2% (`Gemma-3-1B`)** tổng tham số! Hệ quả: cả **bộ nhớ** lẫn **mat-mul `lm_head` ở mỗi bước decode** đều nặng hơn đáng kể.
-- **Đừng viết Tokenizer bằng Kotlin/Regex chậm:** Luôn dùng tokenizer C++/Rust gốc đi kèm runtime (`sentencepiece` / `tokenizers` compiled NDK) và kiểm tra tốc độ decode từng chunk UTF-8 (tránh cắt đôi ký tự tiếng Việt đa byte khi stream lên UI!).
-:::
+## 3. Thực hành chạy thật: Benchmark KV-Cache, Ring Wrap-Around & Bảng 6 SLM
 
-## 3. Thực hành chạy thật: Benchmark 4 chiến lược Decode & Bảng 6 SLM
+### 3.1 So sánh 4 chiến lược decode (`seq_len = 96`) + Ring Wrap-Around có Attention Sinks
+
+**Để ý điều gì trước khi chạy:** Chú ý `alloc_count`, `bytes_copied`, tỷ lệ tiết kiệm của `static_int8` so với **cả `FP32` lẫn `FP16`**, và cách `retained_positions` giữ đúng token `[0, 1]` cùng 6 token mới nhất `[6..11]` khi bộ đệm tràn.
 
 ```{python}
-from edge_android.slm_kv import benchmark_kv_strategies, build_slm_kv_comparison_table
+import numpy as np
+from edge_android.slm_kv import (
+    benchmark_kv_strategies,
+    decode_static_ring_kv,
+    init_mini_gqa_weights,
+)
 
 res = benchmark_kv_strategies(seq_len=96, seed=42)
 print(f"Mini-GQA benchmark (d_model=64, n_q=8, n_kv=2, seq_len={res['seq_len']}):")
-for key in ("naive", "dynamic_concat", "static_fp32", "static_int8"):
-    info = res[key]
-    print(f"  {key:<15}: {info}")
-
-print("\nSLM Weight (INT4 g=64) vs KV-Cache (MiB) across context lengths:")
-header = (
-    f"{'Model':<13} {'Vocab':>7} {'Emb%':>5} {'W4(MiB)':>7} {'nKV':>3} "
-    f"{'Win':>4} {'KV16@512':>8} {'KV16@2K':>8} {'KV16@4K':>8} {'KV8@4K':>7}"
-)
-print(header)
-print("-" * len(header))
-for r in build_slm_kv_comparison_table(seq_lengths=(512, 2048, 4096)):
+print(f"{'Strategy':<15} {'Time(ms)':>9} {'KV Projs':>9} {'Allocs':>7} {'Copied(B)':>10} {'Buf(B)':>8}")
+print("-" * 64)
+for k in ("naive", "dynamic_concat", "static_fp32", "static_int8"):
+    info = res[k]
+    buf = str(info.get("buffer_bytes", "-"))
     print(
-        f"{r['model']:<13} {int(r['vocab_size']):>7} {r['embed_share_pct']:>4.1f}% "
-        f"{r['weight_int4_g64_mib']:>7.1f} {int(r['n_kv_heads']):>3} {int(r['sliding_window']):>4} "
-        f"{r['kv_fp16_512_mib']:>8.1f} {r['kv_fp16_2048_mib']:>8.1f} {r['kv_fp16_4096_mib']:>8.1f} "
-        f"{r['kv_int8_4096_mib']:>7.1f}"
+        f"{k:<15} {info['ms']:>9.3f} {info['kv_proj_count']:>9} "
+        f"{info['alloc_count']:>7} {info['bytes_copied']:>10,} {buf:>8}"
     )
+
+s8 = res["static_int8"]
+print(
+    f"\nINT8 KV (FP16 per-head scale): {s8['memory_ratio_vs_fp32']*100:.2f}% vs FP32 | "
+    f"{s8['memory_ratio_vs_fp16']*100:.2f}% vs FP16 | SQNR={s8['sqnr_db']} dB | cos={s8['cosine_sim']}"
+)
+
+# Minh họa ring wrap-around đúng thứ tự thời gian với 2 attention sinks
+rng = np.random.default_rng(7)
+w_small = init_mini_gqa_weights(d_model=32, n_q_heads=4, n_kv_heads=2, seed=42)
+_, meta_wrap = decode_static_ring_kv(
+    rng.normal(0, 1, (12, 32)).astype(np.float32), w_small, max_seq_len=8, attention_sinks=2
+)
+print(
+    f"Ring wrap-around (max=8, len=12, sinks=2): evictions={meta_wrap['evictions']} | "
+    f"retained_order={meta_wrap['retained_positions']}"
+)
 ```
 
-Nhìn vào hai con số đối lập gây ấn tượng cực mạnh trong bảng trên:
+**Rút ra gì?**
+- `naive` phải chạy **`4,656` phép chiếu K/V**, còn `dynamic_concat` gây **`192` lần cấp phát** và sao chép **`595,968` bytes** thừa.
+- `static_fp32` chỉ cấp phát **`2` buffer** (`0 B` copy) và khớp bit-exact với naive.
+- `static_int8` (scale FP16 theo từng `KV head`) co bộ đệm xuống **`3,840 B`** = **`31.25%` so với FP32** (tức **`62.50%` so với FP16**), giữ **`SQNR = 46.13 dB`**. *(Ghi chú trung thực: trong Python/NumPy thuần, `static_int8` chạy chậm hơn vì giải nén từng bước chưa có fused SIMD kernel — trên C++/NEON/GPU thật, giảm lưu lượng đọc RAM mới chuyển hóa thành speedup.)*
+- Khi chuỗi `12` token tràn qua buffer `8`, `decode_static_ring_kv` giữ nguyên **2 attention sinks `[0, 1]`** và xoay vòng đúng thứ tự thời gian **`[6, 7, 8, 9, 10, 11]`**.
 
-- **`SmolLM2-1.7B` (MHA `n_kv=32`, không sliding window):** weights INT4 g=64 là `867.1 MiB`, còn KV-cache FP16 ở `4K` lên tới **`768.0 MiB`** — ngốn gần bằng cả model!
-- **`Gemma-3-1B` (MQA `n_kv=1`, sliding window `512`):** weights INT4 g=64 là `506.6 MiB`, nhưng KV-cache FP16 ở `4K` chỉ tốn **`27.0 MiB`** (nhỏ hơn `SmolLM2-1.7B` tới **`28.4×`**!).
+### 3.2 Bảng so sánh 6 SLM thật & Biểu đồ thang log
 
-Và ở benchmark `mini-GQA (seq_len=96)`:
-- `dynamic_concat` phải thực hiện **`192` allocations** và sao chép **`583,680` bytes** vô ích.
-- `static_fp32` chỉ cấp phát đúng **`2` buffers**, **`0` bytes copied**, kết quả khớp bit-exact với naive (`max_abs_diff = 0.0`).
-- `static_int8` thu nhỏ buffer từ `12,288 B` xuống `3,840 B` (**`31.2%`**, tức tiết kiệm **~68.8%** bộ nhớ so với FP32 — tương đương **~2× so với FP16** sau khi tính cả per-token FP32 scale!) mà vẫn giữ `SQNR = 45.54 dB` và `cosine_sim = 0.999986`!
-
-*(Lưu ý trung thực: trong Python/NumPy thuần, `static_int8` có `ms` cao hơn `static_fp32` vì dequantization từng bước bằng vòng lặp NumPy không có fused SIMD kernel. Trên thiết bị thật với C++/NEON/GPU fused dequant, giảm lưu lượng đọc KV-cache mới chuyển hóa trực tiếp thành speedup!)*
-
-### Trực quan hóa bùng nổ KV-Cache theo ngữ cảnh
+**Để ý điều gì trước khi xem bảng:** Đối chiếu trực tiếp `SmolLM2-1.7B` (MHA `n_kv=32`) với `Gemma-3-1B` (MQA `n_kv=1`, sliding window `512`).
 
 ```{python}
 import matplotlib.pyplot as plt
 from edge_android.roofline import MIB_BYTES, compute_kv_cache_bytes
+from edge_android.slm_kv import build_slm_kv_comparison_table
 from edge_android.specs import SMOL_MODEL_SPECS
+
+print(
+    f"{'Model':<13} {'Vocab':>7} {'Emb%':>5} {'W4(MiB)':>7} {'nKV':>3} "
+    f"{'Win':>5} {'KV16@512':>8} {'KV16@2K':>8} {'KV16@4K':>8} {'KV8@4K':>7}"
+)
+print("-" * 79)
+for r in build_slm_kv_comparison_table(seq_lengths=(512, 2048, 4096)):
+    win_lbl = f"{int(r['sliding_window'])}" if r["sliding_window"] > 0 else "Full"
+    print(
+        f"{r['model']:<13} {int(r['vocab_size']):>7} {r['embed_share_pct']:>4.1f}% "
+        f"{r['weight_int4_g64_mib']:>7.1f} {int(r['n_kv_heads']):>3} {win_lbl:>5} "
+        f"{r['kv_fp16_512_mib']:>8.1f} {r['kv_fp16_2048_mib']:>8.1f} {r['kv_fp16_4096_mib']:>8.1f} "
+        f"{r['kv_int8_4096_mib']:>7.1f}"
+    )
 
 seq_grid = [256, 512, 1024, 2048, 4096, 8192]
 fig, ax = plt.subplots(figsize=(8.0, 4.3))
@@ -117,26 +150,40 @@ for name in ("SmolLM2-1.7B", "SmolLM2-360M", "Qwen2.5-1.5B", "Qwen2.5-0.5B", "Ge
     spec = SMOL_MODEL_SPECS[name]
     vals = [compute_kv_cache_bytes(spec, s, kv_bits=16) / MIB_BYTES for s in seq_grid]
     ax.plot(seq_grid, vals, marker="o", lw=2.0, label=name)
-
+ax.set_yscale("log")
+ax.axhline(1126.0, color="#b2182b", linestyle="--", lw=1.2, label="Ngân sách toàn app 4 GB (1,126 MiB)")
+ax.annotate(
+    "Gemma-3 nhỏ hơn 28.4x\n(27 MiB vs 768 MiB @ 4K)",
+    xy=(4096, 27.0),
+    xytext=(1500, 12.0),
+    fontsize=8.0,
+    arrowprops=dict(arrowstyle="->", color="#555"),
+)
 ax.set_xlabel("Context length (tokens, B=1)")
-ax.set_ylabel("FP16 KV-Cache Size (MiB)")
+ax.set_ylabel("FP16 KV-Cache Size (MiB, thang log)")
 ax.set_title("Tăng trưởng KV-Cache: MHA (SmolLM2-1.7B) vs GQA vs Hybrid MQA (Gemma-3-1B)")
-ax.grid(True, alpha=0.25)
-ax.legend()
+ax.grid(True, which="both", alpha=0.22)
+ax.legend(fontsize=8.0, loc="upper left")
 fig.tight_layout()
 plt.show()
 ```
 
-### Xử lý an toàn streaming UTF-8 tiếng Việt (tránh ký tự ``)
+**Rút ra gì?** Thang log làm rõ khoảng cách khổng lồ: ở `4K` context, riêng KV-cache FP16 của **`SmolLM2-1.7B`** (`768.0 MiB`) đã nuốt gần **70%** tổng ngân sách app trên máy `4 GB` (chưa tính trọng số!), trong khi **`Gemma-3-1B`** chỉ tốn **`27.0 MiB`** (**nhỏ hơn `28.4×`**).
 
-Khi SLM sinh từng token BPE ở mức byte, một ký tự tiếng Việt có dấu (như **`ệ`** = `e1 bb 87` — 3 bytes UTF-8) có thể bị cắt ngang giữa hai token liên tiếp. Đoạn code dưới đây minh họa cách dùng `codecs.getincrementaldecoder("utf-8")` để stream mượt lên Jetpack Compose / TextView mà **không** bao giờ hiện ký tự lỗi:
+## 4. Lưu ý đặc thù tiếng Việt: Tokenizer & Streaming UTF-8
+
+::: {.callout-warning}
+## Bẫy `U+FFFD` (replacement character) khi stream tiếng Việt qua BPE tokenizer
+Nhiều tokenizer BPE tách một ký tự tiếng Việt có dấu (như `ệ` = `e1 bb 87`, 3 byte UTF-8) thành hai token mảnh liên tiếp. Nếu gọi `decode([tok_id])` độc lập rồi nối chuỗi, byte dở dang sẽ bị thay bằng ký tự lỗi **`U+FFFD` (replacement character)** trên giao diện Android.
+:::
+
+Cách xử lý đúng là dùng **incremental UTF-8 decoder** (chỉ phát ký tự lên UI khi đủ bộ byte hợp lệ):
 
 ```{python}
 import codecs
 
 sample_text = "Triển khai mô hình nhỏ lên Android mượt mà."
 raw_bytes = sample_text.encode("utf-8")
-# Simulate worst-case 2-byte BPE chunks splitting multi-byte Vietnamese letters.
 chunks = [raw_bytes[i : i + 2] for i in range(0, len(raw_bytes), 2)]
 
 naive_out = "".join(c.decode("utf-8", errors="replace") for c in chunks)
@@ -145,39 +192,39 @@ safe_parts = [decoder.decode(c, final=False) for c in chunks]
 safe_parts.append(decoder.decode(b"", final=True))
 safe_out = "".join(safe_parts)
 
-print("Naive per-chunk decode:", naive_out)
-print("Incremental UTF-8 out :", safe_out)
+print("Naive per-chunk decode :", naive_out)
+print("Incremental UTF-8 out  :", safe_out)
 assert safe_out == sample_text
 ```
 
-### Đánh đổi kiến trúc: GQA, Attention Sinks & Sliding Window
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 05)
+1. **Ưu tiên kiến trúc GQA/MQA + sliding window** nếu app Android cần ngữ cảnh `>= 2K`.
+2. **Luôn pre-allocate static KV buffer** (`0` reallocation trong vòng lặp decode) và **ghim Attention Sinks** nếu xoay vòng.
+3. **Dùng Chunked Prefill (`C = 128–256`)** để giảm peak RAM và giữ UI phản hồi nhanh.
+4. **Dùng incremental UTF-8 decoder** khi stream token tiếng Việt lên giao diện.
+:::
 
-| Kỹ thuật | Cắt giảm RAM KV-cache | Cắt giảm băng thông decode | Đánh đổi chất lượng cần kiểm chứng |
-| --- | --- | --- | --- |
-| **GQA** (`n_q:n_kv = 4:1..7:1`) | `4×–7×` | `4×–7×` | Rất nhỏ nếu pretrain từ đầu hoặc uptrain đúng công thức (Ainslie et al., 2023) |
-| **MQA** (`n_kv = 1`) | Tối đa (`n_q×`) | Tối đa | Nhạy hơn ở bài toán truy xuất thông tin chính xác chuỗi dài (needle-in-haystack) |
-| **Sliding Window** (`W=512`) | Chặn cứng ở $O(W)$ | Chặn cứng ở $O(W)$ | Mất thông tin xa nếu 100% là local — cần xen kẽ global layers như `Gemma-3-1B` |
-| **INT8 KV-cache** | `~2×` (vs FP16) | `~2×` (nếu có fused dequant) | Cần theo dõi kênh outlier trong vector `K` (dễ ảnh hưởng attention score) |
-| **Prompt Caching** | Tốn thêm 1 bản prefix KV | Cắt gần hết TTFT lượt 2 | Phải xóa ngay khi nhận `onTrimMemory` để tránh bị `lmkd` kill |
+## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
 
-## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
-
-1. **Tính tay KV-cache:** Tính dung lượng KV-cache `FP16` và `INT8` ở `seq_len=8192` cho `Qwen2.5-1.5B` (`L=28, n_kv=2, d_head=128`).
-2. **Thiết kế UX tiếng Việt:** Vì sao khi stream output từng token từ SLM tiếng Việt (UTF-8 BPE) lên TextView/Compose trên Android, app có thể bị hiện ký tự lỗi `` (replacement char) nếu decode riêng lẻ từng token bytes? Cách xử lý đúng là gì?
-3. **Đánh đổi Prompt Caching:** Khi nào **không** nên giữ nguyên KV-cache prompt trên RAM giữa hai lượt chạy trên máy Android 4 GiB?
+1. **Tính tay KV-cache (Concept check):** Tính dung lượng KV-cache `FP16` và `INT8` ở `seq_len = 8192` cho `Qwen2.5-1.5B` (`L=28, n_kv=2, d_head=128`).
+2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 3.1, tăng `seq_len = 256` và so sánh `bytes_copied` của `dynamic_concat` so với `static_fp32`. Thử đổi `attention_sinks = 0` vs `4` với `max_seq_len = 8, seq_len = 12` để quan sát danh sách `retained_positions`.
+3. **Tư duy thiết kế:** Khi nào bạn **không** nên giữ Prompt Cache trên RAM giữa hai lượt chat trên điện thoại `4 GB RAM`?
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. Mỗi token trên 1 layer tốn $2 \times 2 \times 128 \times 2 = 1{,}024\text{ B}$ ở FP16. Nhân với $L=28$ và $S=8{,}192$ được `234,881,024 B` = **`224.0 MiB`** (`INT8`: **`112.0 MiB`**).
-2. Nhiều BPE tokenizer tách ký tự tiếng Việt có dấu (2–3 bytes UTF-8) thành hai token mảnh liên tiếp. Nếu gọi `decode([tok_id])` độc lập rồi nối chuỗi, byte đầu chưa đủ tạo ký tự UTF-8 hợp lệ ⇒ ra ``. Cách đúng: dùng **incremental UTF-8 byte buffer** (chỉ đẩy ra UI chuỗi ký tự hoàn chỉnh) hoặc hàm stream decoder tích hợp sẵn trong runtime.
-3. Khi app chuyển xuống background hoặc hệ thống phát `onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)` / `THERMAL_STATUS_SEVERE` — lúc đó chi phí recompute prompt ngắn lần sau rẻ hơn rất nhiều so với việc bị **`lmkd` kill toàn bộ process app**.
+1. Mỗi token mỗi layer ở FP16 = $2 \times 2 \times 128 \times 2 = 1{,}024\text{ B}$. Nhân `28 × 8,192` = `234,881,024 B` = **`224.0 MiB`** (`INT8`: **`112.0 MiB`**).
+2. Khi `seq_len` tăng `2.67×` (`96 → 256`), `bytes_copied` của `dynamic_concat` tăng xấp xỉ **`7.1×`** (quy luật bình phương $O(S^2)$!). Với `sinks=0`, `retained_positions = [4, 5, 6, 7, 8, 9, 10, 11]`; với `sinks=4`, giữ `[0, 1, 2, 3, 8, 9, 10, 11]`.
+3. Khi app chuyển xuống nền (`TRIM_MEMORY_BACKGROUND`) hoặc `THERMAL_STATUS >= CRITICAL` — chi phí tính lại prompt ngắn ở lượt mở sau thấp hơn nhiều so với rủi ro bị `lmkd` thu hồi toàn bộ tiến trình.
 </details>
 
-## 5. Tài liệu tham khảo
+**Bước tiếp theo:** Trước khi đi vào mã nguồn Android OS/NDK, bạn có thể mở nhanh **[Module 09 — Quy trình Dev A–Z & Simulator 0 đồng](09-dev-workflow-and-emulators.qmd)** để cài sẵn AVD 16 KB nếu muốn thực hành song song; hoặc học tiếp ngay **[Module 06 — Android OS, NDK, Thermal & Đóng gói](06-android-ndk-memory-thermal-packaging.qmd)**.
+
+## 6. Tài liệu tham khảo
 
 - Ainslie, J., Lee-Thorp, J., de Jong, M., Zemlyanskiy, Y., Lebrón, F., & Sanghai, S. (2023). *GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints*. EMNLP 2023.
 - Dao, T., Fu, D. Y., Ermon, S., Rudra, A., & Ré, C. (2022). *FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness*. NeurIPS 2022 (arXiv:2205.14135).
 - Leviathan, Y., Kalman, M., & Matias, Y. (2023). *Fast Inference from Transformers via Speculative Decoding*. ICML 2023.
-- Allal, L. B., Lozhkov, A., Bakouch, E., von Werra, L., Wolf, T., et al. (2025). *SmolLM2: When Smol Goes Big — Data-Centric Training of a Small Language Model*. arXiv:2502.02737.
-- Google AI Edge — *LiteRT-LM (Constrained Decoding with LLGuidance & Multi-Token Prediction)*.
+- Xiao, G., Tian, Y., Chen, B., Han, S., & Lewis, M. (2024). *Efficient Streaming Language Models with Attention Sinks*. ICLR 2024 (arXiv:2309.17453).
+- Gemma Team, Google DeepMind (2025). *Gemma 3 Technical Report*. arXiv:2503.19786.

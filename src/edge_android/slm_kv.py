@@ -1,4 +1,4 @@
-"""Mini GQA attention decoder comparing naive, dynamic concat, and static KV-cache."""
+"""Mini GQA attention decoder comparing naive, dynamic concat, and static ring KV-cache."""
 
 from __future__ import annotations
 
@@ -110,8 +110,9 @@ def decode_dynamic_concat_kv(
         if k_cache is None:
             k_cache = k_new.copy()
             v_cache = v_new.copy()
+            bytes_copied += int(k_new.nbytes + v_new.nbytes)
         else:
-            bytes_copied += int(k_cache.nbytes + v_cache.nbytes)
+            bytes_copied += int(k_cache.nbytes + v_cache.nbytes + k_new.nbytes + v_new.nbytes)
             k_cache = np.concatenate([k_cache, k_new], axis=0)
             v_cache = np.concatenate([v_cache, v_new], axis=0)
         alloc_count += 2
@@ -127,49 +128,98 @@ def decode_static_ring_kv(
     tokens_emb: np.ndarray,
     w: MiniAttentionWeights,
     max_seq_len: int,
+    attention_sinks: int = 0,
     quantize_kv_int8: bool = False,
-) -> tuple[np.ndarray, dict[str, float | int]]:
-    """Pre-allocated static KV ring-buffer with optional per-token symmetric INT8 storage."""
+) -> tuple[np.ndarray, dict[str, object]]:
+    """Pre-allocated static KV ring-buffer with chronological wrap-around & attention sinks.
+
+    When ``step >= max_seq_len``, slots ``[0, attention_sinks)`` remain pinned for initial
+    sink tokens (Xiao et al., ICLR 2024) while ``[attention_sinks, max_seq_len)`` rotates in
+    strict FIFO chronological order.
+    """
+    if max_seq_len <= 0:
+        raise ValueError("max_seq_len must be positive")
+    if attention_sinks < 0 or attention_sinks >= max_seq_len:
+        raise ValueError(f"attention_sinks ({attention_sinks}) must be in [0, {max_seq_len})")
+
     seq_len = tokens_emb.shape[0]
     outputs = np.empty((seq_len, w.d_model), dtype=np.float32)
     dtype = np.int8 if quantize_kv_int8 else np.float32
     k_buf = np.zeros((max_seq_len, w.n_kv_heads, w.d_head), dtype=dtype)
     v_buf = np.zeros((max_seq_len, w.n_kv_heads, w.d_head), dtype=dtype)
-    k_scales = np.ones((max_seq_len,), dtype=np.float32)
-    v_scales = np.ones((max_seq_len,), dtype=np.float32)
+    k_scales: np.ndarray | None = None
+    v_scales: np.ndarray | None = None
+    if quantize_kv_int8:
+        k_scales = np.ones((max_seq_len, w.n_kv_heads), dtype=np.float16)
+        v_scales = np.ones((max_seq_len, w.n_kv_heads), dtype=np.float16)
+    alloc_count = 4 if quantize_kv_int8 else 2
+
+    ring_len = max_seq_len - attention_sinks
+    ring_write = 0
+    retained_positions: list[int] = []
+    evictions = 0
 
     for step in range(seq_len):
-        slot = step % max_seq_len
+        if step < max_seq_len:
+            slot = step
+            retained_positions.append(step)
+        else:
+            slot = attention_sinks + ring_write
+            ring_write = (ring_write + 1) % ring_len
+            retained_positions.pop(attention_sinks)
+            retained_positions.append(step)
+            evictions += 1
+
         x = tokens_emb[step]
         q_step = (x @ w.w_q).reshape(w.n_q_heads, w.d_head)
         k_new = (x @ w.w_k).reshape(w.n_kv_heads, w.d_head)
         v_new = (x @ w.w_v).reshape(w.n_kv_heads, w.d_head)
-        if quantize_kv_int8:
-            kq, ks, _ = quantize_symmetric_int8(k_new)
-            vq, vs, _ = quantize_symmetric_int8(v_new)
+
+        if quantize_kv_int8 and k_scales is not None and v_scales is not None:
+            kq, ks, _ = quantize_symmetric_int8(k_new, per_channel_axis=0, eps=1e-4)
+            vq, vs, _ = quantize_symmetric_int8(v_new, per_channel_axis=0, eps=1e-4)
             k_buf[slot] = kq
             v_buf[slot] = vq
-            k_scales[slot] = float(ks)
-            v_scales[slot] = float(vs)
-            valid = min(step + 1, max_seq_len)
-            k_hist = k_buf[:valid].astype(np.float32) * k_scales[:valid, None, None]
-            v_hist = v_buf[:valid].astype(np.float32) * v_scales[:valid, None, None]
+            k_scales[slot] = ks.reshape(w.n_kv_heads).astype(np.float16)
+            v_scales[slot] = vs.reshape(w.n_kv_heads).astype(np.float16)
         else:
             k_buf[slot] = k_new
             v_buf[slot] = v_new
-            valid = min(step + 1, max_seq_len)
-            k_hist = k_buf[:valid]
-            v_hist = v_buf[:valid]
+
+        if step < max_seq_len:
+            order = slice(0, step + 1)
+        else:
+            tail_start = attention_sinks + ring_write
+            idx = (
+                list(range(attention_sinks))
+                + list(range(tail_start, max_seq_len))
+                + list(range(attention_sinks, tail_start))
+            )
+            order = idx  # type: ignore[assignment]
+
+        if quantize_kv_int8 and k_scales is not None and v_scales is not None:
+            k_hist = (
+                k_buf[order].astype(np.float32) * k_scales[order].astype(np.float32)[:, :, None]
+            )
+            v_hist = (
+                v_buf[order].astype(np.float32) * v_scales[order].astype(np.float32)[:, :, None]
+            )
+        else:
+            k_hist = k_buf[order]
+            v_hist = v_buf[order]
+
         outputs[step] = _causal_gqa_attention(q_step, k_hist, v_hist, w)
 
     cache_bytes = int(k_buf.nbytes + v_buf.nbytes)
-    if quantize_kv_int8:
+    if k_scales is not None and v_scales is not None:
         cache_bytes += int(k_scales.nbytes + v_scales.nbytes)
     return outputs, {
         "kv_proj_count": seq_len,
-        "alloc_count": 2,
+        "alloc_count": alloc_count,
         "bytes_copied": 0,
         "buffer_bytes": cache_bytes,
+        "evictions": evictions,
+        "retained_positions": retained_positions,
     }
 
 
@@ -200,6 +250,9 @@ def benchmark_kv_strategies(seq_len: int = 96, seed: int = 42) -> dict[str, obje
     dyn_diff = float(np.max(np.abs(out_dyn - out_naive)))
     stat_diff = float(np.max(np.abs(out_stat - out_naive)))
     int8_metrics = quantization_metrics(out_naive, out_int8)
+    fp32_buf_bytes = int(meta_stat["buffer_bytes"])
+    fp16_equiv_bytes = fp32_buf_bytes // 2
+    int8_buf_bytes = int(meta_int8["buffer_bytes"])
 
     return {
         "seq_len": seq_len,
@@ -217,9 +270,8 @@ def benchmark_kv_strategies(seq_len: int = 96, seed: int = 42) -> dict[str, obje
         },
         "static_int8": {
             "ms": round(ms_int8, 3),
-            "memory_ratio_vs_fp32": round(
-                int(meta_int8["buffer_bytes"]) / int(meta_stat["buffer_bytes"]), 3
-            ),
+            "memory_ratio_vs_fp32": round(int8_buf_bytes / fp32_buf_bytes, 4),
+            "memory_ratio_vs_fp16": round(int8_buf_bytes / fp16_equiv_bytes, 4),
             **int8_metrics,
             **meta_int8,
         },

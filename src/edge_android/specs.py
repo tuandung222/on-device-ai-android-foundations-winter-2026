@@ -1,16 +1,16 @@
-"""Verified smol model configs and representative Android device profiles."""
+"""Verified SLM architecture configs and representative Android SoC profiles."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DeviceProfile(BaseModel):
-    """Representative analytical SoC profile for Android memory/roofline modeling."""
+    """Representative reference SoC profile for Android memory/roofline modeling."""
 
     id: str
     display_name: str
-    ram_gib: float = Field(gt=0)
+    ram_gb: float = Field(gt=0)
     app_safe_budget_mib: float = Field(gt=0)
     memory_tech: str
     peak_bw_gbps: float = Field(gt=0)
@@ -37,9 +37,29 @@ class ModelSpec(BaseModel):
     vocab_size: int = Field(gt=0)
     total_params: int = Field(gt=0)
     tied_embeddings: bool = True
-    sliding_window: int | None = None
-    local_to_global_ratio: int | None = None
+    sliding_window: int | None = Field(default=None, gt=0)
+    local_to_global_ratio: int | None = Field(default=None, gt=0)
     source_note: str = ""
+
+    @model_validator(mode="after")
+    def _validate_gqa_heads(self) -> ModelSpec:
+        if self.num_attention_heads % self.num_key_value_heads != 0:
+            raise ValueError(
+                f"num_attention_heads ({self.num_attention_heads}) must be divisible by "
+                f"num_key_value_heads ({self.num_key_value_heads})"
+            )
+        return self
+
+    @property
+    def embedding_params(self) -> int:
+        """Total parameter count stored in token embedding / LM head tables."""
+        per_table = self.vocab_size * self.hidden_size
+        return per_table if self.tied_embeddings else 2 * per_table
+
+    @property
+    def non_embedding_params(self) -> int:
+        """Transformer body parameters excluding token embedding / LM head tables."""
+        return max(0, self.total_params - self.embedding_params)
 
     @property
     def global_attention_layers(self) -> int:
@@ -57,8 +77,8 @@ class ModelSpec(BaseModel):
 DEVICE_PROFILES: dict[str, DeviceProfile] = {
     "android_low_4gb": DeviceProfile(
         id="android_low_4gb",
-        display_name="Android Low (4 GiB LPDDR4X)",
-        ram_gib=4.0,
+        display_name="Android Low (4 GB LPDDR4X)",
+        ram_gb=4.0,
         app_safe_budget_mib=1126.0,
         memory_tech="LPDDR4X",
         peak_bw_gbps=25.6,
@@ -66,12 +86,12 @@ DEVICE_PROFILES: dict[str, DeviceProfile] = {
         peak_compute_tflops=1.5,
         sustained_tdp_watts=2.5,
         cpu_topology="2 Big + 6 Little",
-        notes="Representative entry-level budget tier; aggressive lmkd pressure.",
+        notes="Representative entry-level tier; aggressive lmkd pressure.",
     ),
     "android_mid_6gb": DeviceProfile(
         id="android_mid_6gb",
-        display_name="Android Mid (6 GiB LPDDR5)",
-        ram_gib=6.0,
+        display_name="Android Mid (6 GB LPDDR5)",
+        ram_gb=6.0,
         app_safe_budget_mib=1843.0,
         memory_tech="LPDDR5",
         peak_bw_gbps=44.0,
@@ -83,8 +103,8 @@ DEVICE_PROFILES: dict[str, DeviceProfile] = {
     ),
     "android_flagship_12gb": DeviceProfile(
         id="android_flagship_12gb",
-        display_name="Android Flagship (12 GiB LPDDR5X)",
-        ram_gib=12.0,
+        display_name="Android Flagship (12 GB LPDDR5X)",
+        ram_gb=12.0,
         app_safe_budget_mib=4096.0,
         memory_tech="LPDDR5X",
         peak_bw_gbps=68.0,
@@ -92,7 +112,7 @@ DEVICE_PROFILES: dict[str, DeviceProfile] = {
         peak_compute_tflops=32.0,
         sustained_tdp_watts=5.0,
         cpu_topology="2 Prime + 6 Performance",
-        notes="Representative flagship tier with dedicated Hexagon/APU NPU.",
+        notes="Representative flagship tier with dedicated Hexagon/APU NPU (no Little cores).",
     ),
 }
 
@@ -173,7 +193,7 @@ SMOL_MODEL_SPECS: dict[str, ModelSpec] = {
         local_to_global_ratio=5,
         source_note=(
             "google/gemma-3-1b-it config.json (MQA 4:1, sliding_window=512, "
-            "every 6th layer global: 4 global + 22 local)"
+            "sliding_window_pattern=6: 4 global + 22 local)"
         ),
     ),
 }

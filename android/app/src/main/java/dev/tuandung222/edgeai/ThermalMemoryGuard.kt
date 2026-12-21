@@ -1,9 +1,11 @@
 package dev.tuandung222.edgeai
 
+import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class RuntimePolicy(
     val maxThreads: Int,
@@ -12,13 +14,19 @@ data class RuntimePolicy(
 )
 
 /**
- * Coordinates graceful degradation under thermal throttling and lmkd memory pressure.
+ * Coordinates graceful degradation under thermal throttling and Android 14+ memory pressure.
+ *
+ * NOTE (API 34+): TRIM_MEMORY_RUNNING_* levels are deprecated and no longer dispatched by the OS.
+ * Never unload the model on TRIM_MEMORY_UI_HIDDEN (20) — that fires on every brief app switch.
  */
 class ThermalMemoryGuard(
+    private val application: Application,
     private val powerManager: PowerManager,
     private val onPolicyChanged: (RuntimePolicy) -> Unit,
     private val onUnloadModelRequested: () -> Unit,
 ) : ComponentCallbacks2 {
+
+    private val registered = AtomicBoolean(false)
 
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
         onPolicyChanged(mapThermalStatus(status))
@@ -28,21 +36,35 @@ class ThermalMemoryGuard(
     }
 
     fun register() {
+        if (!registered.compareAndSet(false, true)) return
+        application.registerComponentCallbacks(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             powerManager.addThermalStatusListener(thermalListener)
-            onPolicyChanged(mapThermalStatus(powerManager.currentThermalStatus))
+            val current = powerManager.currentThermalStatus
+            onPolicyChanged(mapThermalStatus(current))
+            if (current >= PowerManager.THERMAL_STATUS_CRITICAL) {
+                onUnloadModelRequested()
+            }
         }
     }
 
     fun unregister() {
+        if (!registered.compareAndSet(true, false)) return
+        application.unregisterComponentCallbacks(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             powerManager.removeThermalStatusListener(thermalListener)
         }
     }
 
     override fun onTrimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            onUnloadModelRequested()
+            return
+        }
+        // Pre-Android 14 legacy running-state critical callback (API 26..33 only).
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             onUnloadModelRequested()
         }
@@ -50,7 +72,7 @@ class ThermalMemoryGuard(
 
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
-    @Deprecated("Deprecated in Android API; forwarded to onTrimMemory.")
+    @Deprecated("Deprecated in Android API; forwarded to background trim handling.")
     override fun onLowMemory() {
         onUnloadModelRequested()
     }

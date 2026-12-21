@@ -1,37 +1,39 @@
 ---
 title: "Giáo trình chi tiết (Syllabus)"
-subtitle: "Lộ trình 9 module (~22.5 giờ đọc + thực hành) từ nguyên lý phần cứng, quy trình dev 0 đồng đến Android Release Gate"
+subtitle: "Lộ trình 9 module (~23 giờ đọc + thực hành) từ Python/PyTorch đến triển khai Android"
 ---
 
-## Cấu trúc khóa học
+::: {.callout-tip}
+## Gợi ý thứ tự học (Không cần mua điện thoại Android!)
+- **Modules 01–05:** Chỉ cần Python (`uv sync`) trên laptop macOS, Linux hoặc Windows.
+- **Muốn cài máy ảo AVD 16 KB & chạy thử `edge_cli_smoke` sớm?** Đọc **[Module 09](docs/09-dev-workflow-and-emulators.qmd)** ngay trước khi vào Module 06.
+- **Tra cứu thuật ngữ bất cứ lúc nào:** **[Từ điển 51 thuật ngữ](glossary.qmd)**.
+:::
 
-| Module | Tên bài giảng | Thời lượng | Trọng tâm kỹ thuật | Lab / Deliverable |
+## Cấu trúc 9 Module
+
+| Module | Tên bài giảng | Thời lượng | Trọng tâm kỹ thuật | Thực hành / Deliverable |
 | --- | --- | ---: | --- | --- |
-| **01** | [Mobile Silicon, Roofline & Memory Physics](docs/01-mobile-silicon-roofline.qmd) | ~2.5 h | SoC dị thể, LPDDR wall, Roofline, `effective_bpw`, Decode vs Prefill | `labs/lab01_roofline_and_graph_fusion.py` |
-| **02** | [Graph Capture, Lowering & Binary Formats](docs/02-graph-lowering-formats.qmd) | ~2.5 h | ONNX IR, Conv+BN fusion, Fallback ping-pong, FlatBuffers vs Protobuf, `mmap` | `labs/lab01_roofline_and_graph_fusion.py` |
-| **03** | [Quantization Engineering](docs/03-quantization-engineering.qmd) | ~3.0 h | Affine INT8, `INT32` accumulator, Group-wise INT4, SmoothQuant, AWQ/GPTQ/SpinQuant, QDQ | `labs/lab03_quantization_smoothquant_ort.py` |
-| **04** | [Android Runtimes & Delegation Landscape](docs/04-android-runtimes-delegation.qmd) | ~2.0 h | NNAPI deprecation, LiteRT-LM, ExecuTorch 1.0, ORT GenAI, llama.cpp, AICore, threads | Benchmark thread scaling |
-| **05** | [Smol LM Systems: Prefill, Decode & KV-Cache](docs/05-slm-prefill-decode-kvcache.qmd) | ~2.5 h | GQA/MQA, Sliding Window, Vocab lớn, Static Ring-Buffer KV, INT8 KV, JSON decoding | `labs/lab05_slm_kv_cache_and_memory.py` |
-| **06** | [Android OS, NDK, Thermal & Packaging](docs/06-android-ndk-memory-thermal-packaging.qmd) | ~2.5 h | `DirectByteBuffer` JNI, `mmap` vs heap, `lmkd`, Thermal API, 16 KB page, Play AI Pack | `android/` reference skeleton audit |
-| **07** | [Benchmarking, Quality Regression & Telemetry](docs/07-benchmarking-quality-telemetry.qmd) | ~2.0 h | Cold vs Warm, Sustained Thermal Curve, Near-tie flips, Perfetto, Privacy Telemetry | `labs/lab07_release_gate_and_android_audit.py` |
-| **08** | [Capstone: End-to-End Release Bundle](docs/08-capstone-android-release-bundle.qmd) | ~3.0 h | Export → Opt → Quant → Gate → Feasibility Matrix → SHA-256 Manifest & 20-Point Checklist | `make capstone` + CI Report |
-| **09** | [Dev Workflow A–Z & Zero-Cost Simulators](docs/09-dev-workflow-and-emulators.qmd) | ~2.5 h | Workstation setup, NDK CLI, AVD 16 KB, Device Streaming (Firebase Spark), Qualcomm AI Hub, Test Lab | `dev_workflow.py` + `readelf -l` |
+| **01** | [Phần cứng Di động, Roofline & Vật lý Bộ nhớ](docs/01-mobile-silicon-roofline.qmd) | ~2.5 h | SoC dị thể, LPDDR, chi phí năng lượng Horowitz, Roofline nhất quán, `effective_bpw` | `labs/lab01_roofline_and_graph_fusion.py` |
+| **02** | [Graph Capture, Lowering & Định dạng Nhị phân](docs/02-graph-lowering-formats.qmd) | ~2.5 h | `torch.export` + `Dim`, `Conv+BN` fusion, `NCHW↔NHWC`, Memory Arena, Fallback, `mmap` | `labs/lab01_roofline_and_graph_fusion.py` |
+| **03** | [Kỹ thuật Lượng tử hóa (Quantization)](docs/03-quantization-engineering.qmd) | ~3.0 h | `SQNR`, Affine INT8, `cross-terms`, Group-wise INT4, SmoothQuant, Calibration, STE, QDQ | `labs/lab03_quantization_smoothquant_ort.py` |
+| **04** | [Android Runtimes & Delegation (2026)](docs/04-android-runtimes-delegation.qmd) | ~2.5 h | NNAPI deprecated, LiteRT-LM, ExecuTorch 1.0, ORT, `llama.cpp`, AICore, Kotlin code, Threads | Benchmark `median`/`p95` threads |
+| **05** | [Hệ thống SLM: Prefill, Decode & KV-Cache](docs/05-slm-prefill-decode-kvcache.qmd) | ~2.5 h | `GQA`/`MQA`, Sliding Window, Attention Sinks + `RoPE`, Ring KV, Chunked Prefill, UTF-8 | `labs/lab05_slm_kv_cache_and_memory.py` |
+| **06** | [Android OS, NDK, Nhiệt độ & Đóng gói](docs/06-android-ndk-memory-thermal-packaging.qmd) | ~3.0 h | Python↔Android, inline Kotlin/C++ JNI, `lmkd`/`PSS`, API 34+ `onTrimMemory`, R8, `16 KB`, `ai-pack` | `android/` 12-check audit |
+| **07** | [Benchmark, Hồi quy Chất lượng & Telemetry](docs/07-benchmarking-quality-telemetry.qmd) | ~2.5 h | Cold/Warm, Thermal 300s, Near-tie top-1 flip, `edge_trace.pbtxt`, vi-VN eval, Telemetry sạch PII | `labs/lab07_release_gate_and_android_audit.py` |
+| **08** | [Capstone: Android Release Bundle](docs/08-capstone-android-release-bundle.qmd) | ~3.0 h | Fail-closed CI (`top1 >= 95%`), SHA-256 Manifest, Dual-slot Rollback, 20-Point `[P0]/[P1]` Checklist | `make capstone` + CI Report |
+| **09** | [Quy trình Dev A–Z & Simulator 0 Đồng](docs/09-dev-workflow-and-emulators.qmd) | ~2.5 h | macOS/Linux/Win setup, `edge_cli_smoke` thật trên AVD 16 KB, Device Streaming, QAI Hub, Test Lab | `dev_workflow.py` + `readelf -lW` |
 
-## Đối tượng & Kiến thức đầu vào
-
-- **Phù hợp với:** AI Engineer, ML Engineer, Mobile Engineer muốn chuyển dịch sang On-Device AI / Edge SLM trên Android.
-- **Đầu vào:** Python cơ bản, hiểu đại số tuyến tính và cấu trúc cơ bản của ConvNet / Transformer. Không cần GPU NVIDIA hay điện thoại Android gắn sẵn để chạy toàn bộ labs và test suite.
-
-## Cách chạy toàn bộ dự án tại máy cá nhân
+## Chạy nhanh toàn bộ dự án tại máy cá nhân
 
 ```bash
-uv sync
+uv sync         # Cài Python 3.12 + numpy, onnx, onnxruntime, pydantic, matplotlib
 make labs       # Chạy 4 bài lab độc lập
-make capstone   # Sinh artifacts/capstone/bundle_manifest.json + báo cáo Markdown
+make capstone   # Chạy end-to-end Capstone (fail-closed) & sinh báo cáo Release Gate
 make test       # Chạy pytest + thực thi toàn bộ code chunk trong docs/01..09
 make lint       # ruff check + ruff format --check
 ```
 
-## Phạm vi trung thực (Những gì khóa học **không** thay thế)
+## Phạm vi trung thực
 
-- Khóa học dạy nguyên lý và mô phỏng/đo đạc chuẩn bằng `numpy` + `onnx` + `onnxruntime` CPU và mã mẫu Android (`android/`). Để xác nhận độ trễ thực địa (ms, W, °C) trước khi rollout production, bạn **vẫn bắt buộc** biên dịch APK bằng Android Studio / NDK r27+ và chạy Perfetto + `dumpsys` trên thiết bị Android thật (hoặc device farm như Qualcomm AI Hub).
+Khóa học giúp bạn làm chủ nguyên lý, code mô phỏng/lượng tử hóa (`numpy` + `onnx` + `onnxruntime` CPU), mã mẫu `android/`, và kiểm chứng căn chỉnh ELF `16 KB`. Để chốt độ trễ `ms`, công suất `W`, và nhiệt độ `°C` trước khi phát hành thật, bạn **bắt buộc** biên dịch APK release bằng Android Studio / NDK r27+ và đo trên thiết bị thật (hoặc miễn phí qua **Android Device Streaming** / **Qualcomm AI Hub** ở Module 09).

@@ -32,7 +32,7 @@ SIMULATOR_AND_FARM_CATALOG: list[dict[str, object]] = [
     },
     {
         "name": "Android Device Streaming (Firebase Spark)",
-        "cost": "$0 (Spark free monthly quota)",
+        "cost": "$0 (~30 free min/project/month)",
         "location": "Google / Partner Labs (ADB over SSL)",
         "real_npu": True,
         "tests_16kb_page": True,
@@ -67,12 +67,14 @@ SIMULATOR_AND_FARM_CATALOG: list[dict[str, object]] = [
     },
 ]
 
-_VALID_LOAD_ALIGN_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*$")
+_APPLE_SILICON_RE = re.compile(r"\b(?:arm64|aarch64|apple|m[1-9])\b")
+_TRAILING_HEX_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*$")
+_OBJDUMP_POW2_RE = re.compile(r"\balign\s+2\*\*(\d+)\b")
 
 
 def _select_emulator_image(host_os: str) -> str:
-    os_key = host_os.lower()
-    if "arm64" in os_key or "apple" in os_key or "m1" in os_key or "m2" in os_key or "m3" in os_key:
+    os_key = host_os.lower().replace("_", " ").replace("-", " ")
+    if _APPLE_SILICON_RE.search(os_key):
         return "Google Play / Google APIs 16 KB Page Size ARM 64 v8a (Android 15+, API 35)"
     return "Google Play / Google APIs 16 KB Page Size x86_64 (Android 15+, API 35)"
 
@@ -103,12 +105,11 @@ def recommend_dev_environment(
             "primary": (
                 "Physical USB Phone" if has_physical_phone else "Android Emulator (AVD 16 KB Image)"
             ),
-            "secondary": "readelf -l / check_elf_alignment.sh + Firebase Test Lab",
+            "secondary": "llvm-readelf -lW / llvm-objdump -p + Firebase Test Lab",
             "emulator_system_image": emu_img,
             "needs_real_device": False,
             "warning": (
-                "On x86_64 hosts, temporarily enable x86_64 ABI in debug builds only — "
-                "ship arm64-v8a only in release."
+                "Debug builds include x86_64 for PC emulators; release builds ship arm64-v8a only."
             ),
         }
     if g == "ui_and_thermal_sim":
@@ -119,7 +120,7 @@ def recommend_dev_environment(
             "emulator_system_image": emu_img,
             "needs_real_device": False,
             "warning": (
-                "Use `adb shell cmd thermalservice reset` after simulating throttling, "
+                "Run `adb shell cmd thermalservice reset` after testing throttling, "
                 "and never publish Emulator tok/s as real hardware throughput."
             ),
         }
@@ -182,43 +183,69 @@ def build_ndk_cmake_command(
         raise ValueError("api_level must be >= 21 for modern Android NDK builds")
     if page_size not in (4096, 16384):
         raise ValueError("page_size must be 4096 or 16384")
+    flex_flag = "ON" if page_size == 16384 else "OFF"
     return (
         "cmake -B build-android -S android/app/src/main/cpp "
         '-DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" '
         f"-DANDROID_ABI={abi} "
         f"-DANDROID_PLATFORM=android-{api_level} "
+        f"-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES={flex_flag} "
         "-DCMAKE_BUILD_TYPE=Release "
-        f'-DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size={page_size}"'
+        f'-DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size={page_size} '
+        f'-Wl,-z,common-page-size={page_size}"'
     )
 
 
 def build_adb_stress_commands(package_name: str = "dev.tuandung222.edgeai") -> dict[str, str]:
-    """Return exact ADB commands for memory, thermal, and 16 KB ELF verification."""
+    """Return exact ADB commands for Android 14+ memory, thermal, and 16 KB ELF verification."""
     return {
-        "trim_memory": f"adb shell am send-trim-memory {package_name} RUNNING_CRITICAL",
+        "trim_background": f"adb shell am send-trim-memory {package_name} BACKGROUND",
+        "trim_ui_hidden": f"adb shell am send-trim-memory {package_name} UI_HIDDEN",
         "thermal_severe": "adb shell cmd thermalservice override-status 3",
         "thermal_reset": "adb shell cmd thermalservice reset",
         "meminfo": f"adb shell dumpsys meminfo {package_name}",
         "thermalservice_dump": "adb shell dumpsys thermalservice",
-        "elf_alignment_check": (
-            'llvm-readelf -l build-android/libedge_ai_jni.so | grep -E "Type|LOAD"'
+        "elf_alignment_readelf": (
+            'llvm-readelf -lW build-android/libedge_ai_jni.so | grep -E "Type|LOAD"'
         ),
+        "elf_alignment_objdump": "llvm-objdump -p build-android/libedge_ai_jni.so | grep LOAD",
     }
 
 
 def check_elf_load_alignment_text(
-    readelf_output: str,
+    tool_output: str,
     required_align: int = 16384,
 ) -> dict[str, object]:
-    """Parse ``readelf -l`` output and verify every ``LOAD`` segment meets alignment."""
+    """Parse single-line ``readelf -lW``, wrapped 2-line GNU ``readelf -l``, or ``objdump -p``."""
+    lines = [ln.strip() for ln in tool_output.splitlines() if ln.strip()]
     load_alignments: list[int] = []
-    for raw_line in readelf_output.splitlines():
-        line = raw_line.strip()
-        if not line.startswith("LOAD"):
-            continue
-        match = _VALID_LOAD_ALIGN_RE.search(line)
-        if match:
-            load_alignments.append(int(match.group(1), 16))
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if line.startswith("LOAD"):
+            # Case 1: llvm-objdump -p ("align 2**14")
+            pow_match = _OBJDUMP_POW2_RE.search(line)
+            if pow_match:
+                load_alignments.append(1 << int(pow_match.group(1)))
+                idx += 1
+                continue
+            # Case 2: single-line readelf -lW (contains R/W/E flags on same line)
+            tokens = line.split()
+            has_flags_on_same_line = len(tokens) >= 7
+            if has_flags_on_same_line:
+                hex_match = _TRAILING_HEX_RE.search(line)
+                if hex_match:
+                    load_alignments.append(int(hex_match.group(1), 16))
+                    idx += 1
+                    continue
+            # Case 3: wrapped 2-line GNU readelf -l (Align is trailing hex on next line)
+            if idx + 1 < len(lines):
+                next_hex = _TRAILING_HEX_RE.search(lines[idx + 1])
+                if next_hex:
+                    load_alignments.append(int(next_hex.group(1), 16))
+                    idx += 2
+                    continue
+        idx += 1
 
     if not load_alignments:
         return {

@@ -17,6 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,7 +28,14 @@ jobs:
           enable-cache: true
 
       - name: Set up Python and install dependencies
-        run: uv sync
+        run: uv sync --frozen
+
+      - name: Pre-deploy lint and pytest gate
+        env:
+          MPLBACKEND: Agg
+        run: |
+          uv run ruff check .
+          uv run pytest -q
 
       - name: Run Edge Capstone pipeline to refresh Release Gate report
         run: |
@@ -54,6 +62,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -1,4 +1,4 @@
-"""End-to-end Android smol model deployment bundle & release gate pipeline."""
+"""End-to-end Android deployment bundle & fail-closed release gate pipeline."""
 
 from __future__ import annotations
 
@@ -7,14 +7,20 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
 
-from edge_android.android_guard import evaluate_android_memory_budget, validate_android_skeleton
+from edge_android.android_guard import (
+    decide_thermal_action,
+    evaluate_android_memory_budget,
+    validate_android_skeleton,
+)
 from edge_android.benchmark_gate import (
     ReleaseGateThresholds,
     evaluate_release_gate,
@@ -45,8 +51,20 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _fsync_dir(directory: Path) -> None:
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        # Some virtual/network filesystems do not support directory fsync.
+        pass
+
+
 def atomic_write_bytes(target: Path, data: bytes) -> Path:
-    """Atomically write bytes with fsync + POSIX os.replace."""
+    """Atomically write bytes with 0644 permissions, file fsync, os.replace, and dir fsync."""
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
     tmp_path = Path(tmp_name)
@@ -55,7 +73,9 @@ def atomic_write_bytes(target: Path, data: bytes) -> Path:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, target)
+        _fsync_dir(target.parent)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -97,21 +117,23 @@ def _render_report_qmd(
     conv_latency: dict[str, float],
     mlp_parity: dict[str, float],
     mlp_latency: dict[str, float],
-    feasibility_rows: list[dict[str, object]],
+    feasibility_matrix: list[dict[str, object]],
     android_audit: dict[str, object],
     manifest: BundleManifest,
+    thresholds: ReleaseGateThresholds,
 ) -> str:
     opt_lines = "\n".join(
         f"| `{r['level']}` | {r['num_nodes']} | {r['file_kb']:.2f} KB | {r['max_abs_diff']:.2e} |"
         for r in conv_opt_rows
     )
     feas_lines = "\n".join(
-        f"| `{r['model']}` | `{r['device']}` | {r['weight_mib']} MiB | {r['kv_mib']} MiB "
-        f"| {r['total_pss_mib']} / {r['budget_mib']} MiB | **{r['lmkd_risk']}** |"
-        for r in feasibility_rows
+        f"| `{row['model']}` | {row['weight_mib']} MiB | {row['kv_mib']} MiB "
+        f"| {row['low']} | {row['mid']} | {row['flagship']} |"
+        for row in feasibility_matrix
     )
     audit_checks = android_audit["checks"]
-    assert isinstance(audit_checks, dict)
+    if not isinstance(audit_checks, dict):
+        raise TypeError("android_audit['checks'] must be a dict")
     audit_lines = "\n".join(
         f"| `{k}` | {'PASS' if v else 'FAIL'} |" for k, v in audit_checks.items()
     )
@@ -127,7 +149,7 @@ def _render_report_qmd(
         return (
             f"| `{name}` | {quant_label} | {parity['quant_kb']:.2f} "
             f"| {parity['compression_ratio']:.2f}x | {parity['mean_cosine_sim']:.5f} "
-            f"| {parity['mean_kl_div']:.5f} | {parity['top1_agreement'] * 100:.1f}% "
+            f"| {parity['mean_kl_div']:.5f} | {parity['top1_agreement'] * 100:.2f}% "
             f"| {lat['cold_init_plus_first_ms']:.2f} | {lat['warm_p95_ms']:.3f} |"
         )
 
@@ -146,9 +168,20 @@ def _render_report_qmd(
         f"- **Android Skeleton Audit:** "
         f"`{android_audit['passed_count']}/{android_audit['total_checks']}` checks PASS"
     )
+    th_line = (
+        f"- **Ngưỡng Release Gate (64 eval samples):** "
+        f"`cosine >= {thresholds.min_cosine_sim}`, `KL <= {thresholds.max_kl_div}`, "
+        f"`top1 >= {thresholds.min_top1_agreement * 100:.0f}%`, "
+        f"`size <= {thresholds.max_size_mb:.0f} MB`, "
+        f"`p95 <= {thresholds.max_p95_latency_ms:.0f} ms`"
+    )
     parity_header = (
         "| Artifact | Quantization | Size (KB) | Ratio | Cosine Sim "
         "| KL Div | Top-1 | Cold (ms) | Warm p95 (ms) |"
+    )
+    feas_header = (
+        "| Model | Weights | KV-Cache | Low 4 GB (1126 MiB) "
+        "| Mid 6 GB (1843 MiB) | Flagship 12 GB (4096 MiB) |"
     )
     return f"""---
 title: "Báo cáo Release Gate tự động"
@@ -159,6 +192,7 @@ subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — {run_date}"
 ## Kết luận tổng thể: **{overall_badge}**
 {sdk_line}
 - **ABI:** `{", ".join(manifest.supported_abis)}` · **Delivery:** `{manifest.delivery_mode}`
+{th_line}
 {audit_line}
 :::
 
@@ -174,10 +208,15 @@ subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — {run_date}"
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 {parity_table}
 
+*(Ghi chú: độ trễ `Cold` / `Warm p95` đo trên CPU runner Linux/macOS để bắt hồi quy tương đối,
+không đại diện cho tốc độ ms trên điện thoại Android thật.)*
+
 ## 3. Ma trận khả thi bộ nhớ Android (INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)
 
-| Model | Device Tier | Weights | KV-Cache | Est. PSS / Budget | `lmkd` Risk |
-| --- | --- | ---: | ---: | ---: | --- |
+Giả định tỷ lệ working-set active weights `residency = 0.85` (đo thực địa bằng `dumpsys meminfo`).
+
+{feas_header}
+| --- | ---: | ---: | :---: | :---: | :---: |
 {feas_lines}
 
 ## 4. Android Production Skeleton Audit (`android/`)
@@ -203,8 +242,13 @@ def run_capstone(
     force: bool = False,
 ) -> BundleManifest:
     """Execute the full end-to-end Android deployment bundle and release gate pipeline."""
-    if output_dir.exists() and force:
-        shutil.rmtree(output_dir)
+    if output_dir.exists():
+        if force:
+            shutil.rmtree(output_dir)
+        elif any(output_dir.iterdir()):
+            raise FileExistsError(
+                f"Output directory '{output_dir}' is not empty. Pass --force to overwrite."
+            )
     output_dir.mkdir(parents=True, exist_ok=True)
     opt_dir = output_dir / "optimized"
 
@@ -212,25 +256,26 @@ def run_capstone(
     conv_fp32 = build_mobile_conv_onnx(output_dir / "mobile_conv_fp32.onnx", seed=42)
     mlp_fp32 = build_smol_mlp_onnx(output_dir / "smol_mlp_fp32.onnx", seed=42)
 
-    conv_samples = [rng.normal(0.0, 1.0, size=(1, 3, 32, 32)).astype(np.float32) for _ in range(32)]
-    mlp_samples = [rng.normal(0.0, 1.0, size=(1, 64)).astype(np.float32) for _ in range(32)]
+    # 32 calibration samples + 64 held-out evaluation samples (1.56% top-1 granularity).
+    conv_samples = [rng.normal(0.0, 1.0, size=(1, 3, 32, 32)).astype(np.float32) for _ in range(96)]
+    mlp_samples = [rng.normal(0.0, 1.0, size=(1, 64)).astype(np.float32) for _ in range(96)]
 
     conv_opt_rows = optimize_and_compare_ort(conv_fp32, opt_dir, conv_samples[0])
     conv_qdq = quantize_onnx_static_qdq(
-        conv_fp32, output_dir / "mobile_conv_int8_qdq.onnx", conv_samples[:16]
+        conv_fp32, output_dir / "mobile_conv_int8_qdq.onnx", conv_samples[:32]
     )
     mlp_dyn = quantize_onnx_dynamic_uint8(mlp_fp32, output_dir / "smol_mlp_dyn_uint8.onnx")
 
-    conv_parity = evaluate_onnx_parity(conv_fp32, conv_qdq, conv_samples[16:])
-    mlp_parity = evaluate_onnx_parity(mlp_fp32, mlp_dyn, mlp_samples[16:])
+    conv_parity = evaluate_onnx_parity(conv_fp32, conv_qdq, conv_samples[32:])
+    mlp_parity = evaluate_onnx_parity(mlp_fp32, mlp_dyn, mlp_samples[32:])
 
-    conv_lat = measure_cold_vs_warm_ort(conv_qdq, conv_samples[16])
-    mlp_lat = measure_cold_vs_warm_ort(mlp_dyn, mlp_samples[16])
+    conv_lat = measure_cold_vs_warm_ort(conv_qdq, conv_samples[32])
+    mlp_lat = measure_cold_vs_warm_ort(mlp_dyn, mlp_samples[32])
 
     thresholds = ReleaseGateThresholds(
         min_cosine_sim=0.985,
         max_kl_div=0.05,
-        min_top1_agreement=0.93,
+        min_top1_agreement=0.95,
         max_size_mb=50.0,
         max_p95_latency_ms=15.0,
     )
@@ -251,7 +296,7 @@ def run_capstone(
         thresholds=thresholds,
     )
 
-    feasibility_rows: list[dict[str, object]] = []
+    feasibility_matrix: list[dict[str, object]] = []
     for model_name in (
         "SmolLM2-135M",
         "SmolLM2-360M",
@@ -260,12 +305,52 @@ def run_capstone(
         "Qwen2.5-1.5B",
     ):
         spec = SMOL_MODEL_SPECS[model_name]
-        for dev in DEVICE_PROFILES.values():
-            feasibility_rows.append(
-                evaluate_android_memory_budget(
-                    spec, dev, weight_bits=4, kv_bits=16, seq_len=2048, group_size=64, use_mmap=True
-                )
-            )
+        low_r = evaluate_android_memory_budget(
+            spec,
+            DEVICE_PROFILES["android_low_4gb"],
+            weight_bits=4,
+            kv_bits=16,
+            seq_len=2048,
+            group_size=64,
+            use_mmap=True,
+        )
+        mid_r = evaluate_android_memory_budget(
+            spec,
+            DEVICE_PROFILES["android_mid_6gb"],
+            weight_bits=4,
+            kv_bits=16,
+            seq_len=2048,
+            group_size=64,
+            use_mmap=True,
+        )
+        flag_r = evaluate_android_memory_budget(
+            spec,
+            DEVICE_PROFILES["android_flagship_12gb"],
+            weight_bits=4,
+            kv_bits=16,
+            seq_len=2048,
+            group_size=64,
+            use_mmap=True,
+        )
+        feasibility_matrix.append(
+            {
+                "model": model_name,
+                "weight_mib": low_r["weight_mib"],
+                "kv_mib": low_r["kv_mib"],
+                "low": f"{low_r['total_pss_mib']} MiB (**{low_r['lmkd_risk']}**)",
+                "mid": f"{mid_r['total_pss_mib']} MiB (**{mid_r['lmkd_risk']}**)",
+                "flagship": f"{flag_r['total_pss_mib']} MiB (**{flag_r['lmkd_risk']}**)",
+            }
+        )
+
+    thermal_policy: dict[str, dict[str, int | str]] = {}
+    for code in range(5):
+        action = decide_thermal_action(code)
+        thermal_policy[str(action["status_name"])] = {
+            "max_threads": int(action["max_threads"]),
+            "max_new_tokens": int(action["max_new_tokens"]),
+            "route": str(action["route"]),
+        }
 
     android_audit = validate_android_skeleton(get_android_dir())
     manifest = BundleManifest(
@@ -290,20 +375,7 @@ def run_capstone(
                 gate_passed=mlp_gate.passed,
             ),
         ],
-        thermal_policy={
-            "NONE": {"max_threads": 4, "max_new_tokens": 256, "route": "on_device_full"},
-            "MODERATE": {"max_threads": 2, "max_new_tokens": 160, "route": "on_device_throttled"},
-            "SEVERE": {
-                "max_threads": 1,
-                "max_new_tokens": 96,
-                "route": "on_device_minimal_or_cloud",
-            },
-            "CRITICAL": {
-                "max_threads": 0,
-                "max_new_tokens": 0,
-                "route": "unload_and_cloud_fallback",
-            },
-        },
+        thermal_policy=thermal_policy,
     )
 
     manifest_path = output_dir / "bundle_manifest.json"
@@ -316,17 +388,19 @@ def run_capstone(
         conv_latency=conv_lat,
         mlp_parity=mlp_parity,
         mlp_latency=mlp_lat,
-        feasibility_rows=feasibility_rows,
+        feasibility_matrix=feasibility_matrix,
         android_audit=android_audit,
         manifest=manifest,
+        thresholds=thresholds,
     )
     atomic_write_text(report_md, report_text)
     return manifest
 
 
 def main() -> None:
+    default_date = datetime.now(UTC).strftime("%Y-%m-%d")
     parser = argparse.ArgumentParser(description="Run end-to-end Android release gate capstone.")
-    parser.add_argument("--run-date", default="2026-12-20")
+    parser.add_argument("--run-date", default=default_date)
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/capstone"))
     parser.add_argument("--report-md", type=Path, default=Path("reports/latest-release-gate.qmd"))
     parser.add_argument("--force", action="store_true")
@@ -348,6 +422,9 @@ def main() -> None:
             f"  - {art.name}: {art.filename} ({art.size_bytes / 1024.0:.2f} KB, "
             f"sha256={art.sha256[:12]}..., gate={art.gate_passed})"
         )
+    if not manifest.gate_passed:
+        print("ERROR: Release gate failed (fail-closed).", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
