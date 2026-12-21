@@ -7,11 +7,11 @@ subtitle: "5 bộ slide đồng bộ trọn vẹn 9 module — tích hợp biể
 
 | Bộ slide | Module | Trọng tâm trực quan | Thời lượng |
 | --- | --- | --- | --- |
-| [01 — Silicon, Roofline & Graph Lowering](module-01-02-silicon-and-graphs.qmd) | [01](../docs/01-mobile-silicon-roofline.qmd) & [02](../docs/02-graph-lowering-formats.qmd) | Biểu đồ Roofline, năng lượng Horowitz, `Conv+BN`, Fallback bar chart | ~30 phút |
-| [02 — Quantization & Android Runtimes (2026)](module-03-04-quantization-and-runtimes.qmd) | [03](../docs/03-quantization-engineering.qmd) & [04](../docs/04-android-runtimes-delegation.qmd) | Cross-terms, biểu đồ SmoothQuant, decision tree Runtime, Threads `p95` | ~35 phút |
-| [03 — SLM KV-Cache & Android OS / NDK](module-05-06-slm-and-android-os.qmd) | [05](../docs/05-slm-prefill-decode-kvcache.qmd) & [06](../docs/06-android-ndk-memory-thermal-packaging.qmd) | Log-scale KV chart, Attention Sinks, sơ đồ 4 GB RAM, 16 KB & AI Pack | ~35 phút |
-| [04 — Benchmarking, Release Gate & Capstone](module-07-08-benchmarking-and-capstone.qmd) | [07](../docs/07-benchmarking-quality-telemetry.qmd) & [08](../docs/08-capstone-android-release-bundle.qmd) | Thermal 300s curve, Top-1 flip, Dual-slot Rollback & Checklist `[P0]` | ~30 phút |
-| [05 — Dev Workflow A–Z & Simulator 0 Đồng](module-09-dev-and-simulators.qmd) | [09](../docs/09-dev-workflow-and-emulators.qmd) | 4-tier loop, `edge_cli_smoke`, heatmap 5 nền tảng miễn phí, QAI Hub | ~25 phút |
+| [01 — Silicon, Roofline & Graph Lowering](module-01-02-silicon-and-graphs.qmd) | [01](../docs/01-mobile-silicon-roofline.qmd) & [02](../docs/02-graph-lowering-formats.qmd) | Biểu đồ Roofline, năng lượng Horowitz, `Conv+BN`, biểu đồ thanh Fallback | ~30 phút |
+| [02 — Quantization & Android Runtimes (2026)](module-03-04-quantization-and-runtimes.qmd) | [03](../docs/03-quantization-engineering.qmd) & [04](../docs/04-android-runtimes-delegation.qmd) | Cross-terms, biểu đồ SmoothQuant, cây quyết định chọn Runtime, độ trễ theo luồng `p95` | ~35 phút |
+| [03 — SLM KV-Cache & Android OS / NDK](module-05-06-slm-and-android-os.qmd) | [05](../docs/05-slm-prefill-decode-kvcache.qmd) & [06](../docs/06-android-ndk-memory-thermal-packaging.qmd) | Biểu đồ KV-cache thang log, Attention Sinks, sơ đồ 4 GB RAM, 16 KB & AI Pack | ~35 phút |
+| [04 — Benchmarking, Release Gate & Capstone](module-07-08-benchmarking-and-capstone.qmd) | [07](../docs/07-benchmarking-quality-telemetry.qmd) & [08](../docs/08-capstone-android-release-bundle.qmd) | Đường cong suy giảm nhiệt 300s, đảo nhãn Top-1, Dual-slot Rollback & Checklist `[P0]` | ~30 phút |
+| [05 — Dev Workflow A–Z & Giả lập 0 đồng](module-09-dev-and-simulators.qmd) | [09](../docs/09-dev-workflow-and-emulators.qmd) | Quy trình 4 tầng, `edge_cli_smoke`, bản đồ nhiệt 5 nền tảng miễn phí, QAI Hub | ~25 phút |
 
 ::: {.callout-tip}
 ## Phím tắt trình chiếu Reveal.js

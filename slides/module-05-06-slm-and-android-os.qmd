@@ -23,7 +23,7 @@ for mn in ("SmolLM2-1.7B", "SmolLM2-360M", "Qwen2.5-1.5B", "Qwen2.5-0.5B", "Gemm
     sp = SMOL_MODEL_SPECS[mn]
     ax.plot(seq, [compute_kv_cache_bytes(sp, s, 16) / MIB_BYTES for s in seq], marker="o", lw=2.0, label=mn)
 ax.set_yscale("log")
-ax.axhline(1126.0, color="#b2182b", linestyle="--", lw=1.2, label="Ngân sách toàn app 4 GB")
+ax.axhline(1126.0, color="#b2182b", linestyle="--", lw=1.2, label="Ngân sách RAM app trên máy 4 GB (1,126 MiB)")
 ax.annotate("Gemma-3 nhỏ hơn 28.4x @ 4K", xy=(4096, 27.0), xytext=(1500, 12.0),
             fontsize=8.5, arrowprops=dict(arrowstyle="->", color="#555"))
 ax.set_xlabel("Context length (tokens)")
@@ -51,11 +51,11 @@ plt.show()
 - Khi `max=8, len=12, sinks=2`: giữ đúng **`[0, 1, 6, 7, 8, 9, 10, 11]`**!
 
 ::: {.notes}
-- Giải thích: ring-buffer ngây thơ sẽ ghi đè token 0 (BOS / attention sink) làm sụp đổ perplexity (Xiao et al., ICLR 2024).
+- Giải thích: ring-buffer cài đặt đơn giản (naive) sẽ ghi đè token 0 (BOS / attention sink) làm sụp đổ perplexity (Xiao et al., ICLR 2024).
 - Nhắc tương tác RoPE (post-RoPE vs pre-RoPE K cache) khi loại bỏ token cũ.
 :::
 
-## Streaming Tiếng Việt: tránh vỡ ký tự `U+FFFD` ()
+## Streaming Tiếng Việt: tránh vỡ ký tự `U+FFFD`
 
 - Chữ `ệ` gồm 3 byte UTF-8 (`e1 bb 87`) dễ bị BPE tách đôi giữa hai token liên tiếp.
 - **Đúng:** dùng **incremental UTF-8 decoder** (`codecs.getincrementaldecoder("utf-8")`).
@@ -74,7 +74,7 @@ plt.show()
 | `APK` / `AAB` + `ai-pack` | Wheel dev vs gói phân phối store |
 | `R8 / ProGuard` | Minifier có thể xóa hàm JNI `native` |
 | `DirectByteBuffer` | Shared `ctypes` / `numpy` buffer |
-| `lmkd` (`oom_score_adj`) | Linux OOM Killer ưu tiên app nền |
+| `lmkd` (`oom_score_adj`) | OOM Killer của Android ưu tiên tắt (kill) app nền trước |
 
 ::: {.notes}
 - Slide này giúp học viên PyTorch hết "ngợp" ngay khi bước sang Module 06.
@@ -121,15 +121,15 @@ plt.show()
 - **`jni_bridge.cpp`:** check `nullptr` trước `GetDirectBufferAddress`, `std::memmove`, `new (std::nothrow)`.
 
 ::: {.notes}
-- Nhắc học viên mở tabset inline ngay trong Module 06 để đọc code Kotlin/C++ trực tiếp không cần nhảy tab GitHub.
+- Nhắc học viên mở khung code theo thẻ ngay trong bài Module 06 để đọc code Kotlin/C++ trực tiếp, không cần chuyển sang tab GitHub.
 - Atomic delivery: Files.createTempFile -> fd.sync() -> SHA-256 -> ATOMIC_MOVE (fallback FUSE).
 :::
 
-## Quy tắc mang về (Modules 05–06)
+## Điểm cốt lõi cần nhớ (Module 05–06)
 
 1. **Chọn `GQA/MQA + sliding window`**; **Static Ring KV + Attention Sinks**.
 2. **Dùng `incremental UTF-8 decoder`** khi stream tiếng Việt.
-3. **16 KB trọn gói:** NDK r27+, `ORT >= 1.22`, `proguard-rules.pro`, `useLegacyPackaging = false`.
+3. **Đáp ứng trọn vẹn chuẩn 16 KB:** NDK r27+, `ORT >= 1.22`, `proguard-rules.pro`, `useLegacyPackaging = false`.
 4. **Dùng `mmap()` + `TRIM_MEMORY_BACKGROUND` + `SHA-256` atomic install**.
 
 ::: {.notes}

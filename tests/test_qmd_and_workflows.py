@@ -92,14 +92,70 @@ def test_no_local_file_uri_or_home_path_leaks() -> None:
 
 
 def test_prose_terminology_and_rendering_hygiene() -> None:
-    """Guard against empty backticks, Mermaid $0 math collisions, and banned phrasing."""
+    """Guard against empty backticks, Mermaid $0 math collisions, and banned calques."""
     root = get_project_root()
     doc_files = (
-        [root / "index.qmd", root / "syllabus.qmd", root / "glossary.qmd", root / "README.md"]
+        [
+            root / "index.qmd",
+            root / "syllabus.qmd",
+            root / "glossary.qmd",
+            root / "README.md",
+            root / "android" / "README.md",
+        ]
         + sorted((root / "docs").glob("*.qmd"))
         + sorted((root / "slides").glob("*.qmd"))
+        + sorted((root / "reports").glob("*.qmd"))
     )
-    banned = ["zero-slop", "đảo dấu top-1", "điểm không nguyên", "đầu K/V", "đầu key/value"]
+    banned = [
+        "zero-slop",
+        "đảo dấu top-1",
+        "điểm không nguyên",
+        "đầu K/V",
+        "đầu key/value",
+        "sạch quyền riêng tư",
+        "sạch PII",
+        "Hồi quy Chất lượng",
+        "bắt hồi quy",
+        "phát hiện hồi quy",
+        "chỉ báo `mean`",
+        "Chỉ báo `mean`",
+        "Chỉ báo **`mean`**",
+        "chỉ tiêu free quota",
+        "mô hình phân tích",
+        "thu hồi tiến trình",
+        "thu hồi toàn bộ tiến trình",
+        "SoC dị thể",
+        "kỹ thuật sản xuất",
+        "mẫu mã",
+        "chuyển hệ",
+        "hạ bậc mô hình",
+        "biên giới hợp lệ",
+        "trang đọc sạch",
+        "Quy tắc mang về",
+        "trượt cổng",
+        "cổng nào trượt",
+        "đuôi trang",
+        "ngây thơ",
+        "lỗ hổng khoảng cách",
+        "Phạm vi trung thực",
+        "Giới hạn trung thực",
+        "Lưu ý trung thực",
+        "Ghi chú trung thực",
+        "temp file duy nhất",
+        "tối thiểu 10s",
+        "crash kernel",
+        "crash mức kernel",
+        "hồ sơ phần cứng",
+        "đường đứt khúc",
+        "che mặt nạ token",
+        "sập chất lượng",
+        "mảng GC",
+        "Để ý điều gì trước khi chạy",
+        "Rút ra gì?",
+        "tái sinh mỗi lần",
+        "tính di động",
+        "Ngân sách toàn app 4 GB",
+    ]
     for path in doc_files:
         text = path.read_text(encoding="utf-8")
         for phrase in banned:

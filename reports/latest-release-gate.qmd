@@ -5,7 +5,7 @@ subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — 2026-12-21"
 
 ::: {.callout-note}
 ## Kết luận tổng thể: **PASS**
-- **Run date:** `2026-12-21` · **Target SDK:** API `35` · **Page alignment:** `16384` bytes (`16 KB`)
+- **Ngày chạy:** `2026-12-21` · **Target SDK:** API `35` · **Page alignment:** `16384` bytes (`16 KB`)
 - **ABI:** `arm64-v8a` · **Delivery:** `play_ai_pack_on_demand`
 - **Ngưỡng Release Gate (64 eval samples):** `cosine >= 0.985`, `KL <= 0.05`, `top1 >= 95%`, `size <= 50 MB`, `p95 <= 15 ms`
 - **Android Skeleton Audit:** `12/12` checks PASS
@@ -13,27 +13,28 @@ subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — 2026-12-21"
 
 ## 1. Tối ưu đồ thị ONNX (Mobile ConvNet)
 
-| Mức tối ưu ORT | Số node | Kích thước | Max abs diff vs FP32 |
+| Mức tối ưu ORT | Số node | Kích thước | Sai số tuyệt đối tối đa (vs FP32) |
 | --- | ---: | ---: | ---: |
 | `DISABLE_ALL` | 12 | 59.62 KB | 0.00e+00 |
 | `ENABLE_BASIC` | 9 | 58.24 KB | 1.79e-07 |
 | `ENABLE_ALL` | 8 | 58.57 KB | 1.79e-07 |
 
-## 2. Quantization Parity & Cold/Warm Release Gate
+## 2. Đối chiếu chất lượng lượng tử hóa & Release Gate (Cold/Warm)
 
 | Artifact | Quantization | Size (KB) | Ratio | Cosine Sim | KL Div | Top-1 | Cold (ms) | Warm p95 (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `mobile_conv` | Static INT8 QDQ | 21.80 | 2.73x | 0.99990 | 0.00001 | 98.44% | 0.75 | 0.018 |
-| `smol_mlp` | Dynamic UINT8 | 28.18 | 3.61x | 0.99980 | 0.00035 | 98.44% | 0.40 | 0.004 |
+| `mobile_conv` | Static INT8 QDQ | 21.80 | 2.73x | 0.99990 | 0.00001 | 98.44% | 0.99 | 0.015 |
+| `smol_mlp` | Dynamic UINT8 | 28.18 | 3.61x | 0.99980 | 0.00035 | 98.44% | 0.59 | 0.004 |
 
-*(Ghi chú: độ trễ `Cold` / `Warm p95` đo trên CPU runner Linux/macOS để bắt hồi quy tương đối,
-không đại diện cho tốc độ ms trên điện thoại Android thật.)*
+*(Ghi chú: độ trễ `Cold` / `Warm p95` đo trên CPU runner Linux/macOS để phát hiện
+suy giảm hiệu năng tương đối (relative regression), không đại diện cho độ trễ
+thực tế (ms) trên điện thoại Android.)*
 
-## 3. Ma trận khả thi bộ nhớ Android (INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)
+## 3. Ma trận đánh giá khả năng đáp ứng RAM trên Android (INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)
 
-Giả định tỷ lệ working-set active weights `residency = 0.85` (đo thực địa bằng `dumpsys meminfo`).
+Giả định tỷ lệ trọng số thường trú trong RAM (active weight residency) `residency = 0.85` (kiểm chứng trên máy thật bằng `dumpsys meminfo`).
 
-| Model | Weights | KV-Cache | Low 4 GB (1126 MiB) | Mid 6 GB (1843 MiB) | Flagship 12 GB (4096 MiB) |
+| Model | Weights | KV-Cache | Phổ thông 4 GB (1,126 MiB) | Tầm trung 6 GB (1,843 MiB) | Flagship 12 GB (4,096 MiB) |
 | --- | ---: | ---: | :---: | :---: | :---: |
 | `SmolLM2-135M` | 68.2 MiB | 45.0 MiB | 378.9 MiB (**SAFE**) | 378.9 MiB (**SAFE**) | 378.9 MiB (**SAFE**) |
 | `SmolLM2-360M` | 183.3 MiB | 80.0 MiB | 511.8 MiB (**SAFE**) | 511.8 MiB (**SAFE**) | 511.8 MiB (**SAFE**) |
@@ -41,9 +42,9 @@ Giả định tỷ lệ working-set active weights `residency = 0.85` (đo thự
 | `Gemma-3-1B` | 506.6 MiB | 19.0 MiB | 725.6 MiB (**SAFE**) | 725.6 MiB (**SAFE**) | 725.6 MiB (**SAFE**) |
 | `Qwen2.5-1.5B` | 782.1 MiB | 56.0 MiB | 996.8 MiB (**WARN**) | 996.8 MiB (**SAFE**) | 996.8 MiB (**SAFE**) |
 
-## 4. Android Production Skeleton Audit (`android/`)
+## 4. Kiểm tra khung dự án Android Production (`android/`)
 
-| Compliance Check | Trạng thái |
+| Tiêu chí kiểm tra | Trạng thái |
 | --- | --- |
 | `page_size_16kb_linker_flag` | PASS |
 | `ndk_r27_or_newer` | PASS |

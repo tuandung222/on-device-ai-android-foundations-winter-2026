@@ -11,9 +11,9 @@ format:
 
 ## 4 lỗi benchmark phổ biến nhất trên Android
 
-1. Bỏ quên **Cold Start** (`mmap`, arena, compile GPU shader lần đầu).
+1. Bỏ qua **Cold Start** (`mmap`, arena, compile GPU shader lần đầu).
 2. Chỉ đo **Burst 10 giây**, bỏ qua **hạ xung nhiệt bền vững**.
-3. Chỉ báo **`mean`**, che giấu tail **`p95 / p99`** (`RenderThread` / big→Little).
+3. Chỉ báo cáo **`mean`**, che lấp độ trễ đuôi (tail latency) **`p95 / p99`** (`RenderThread` / big→Little).
 4. Đo khi cắm sạc USB hoặc suy diễn tốc độ laptop sang điện thoại.
 
 ::: {.notes}
@@ -41,7 +41,7 @@ plt.show()
 ```
 
 ::: {.notes}
-- Con số 18.0 tok/s tụt 41.9% xuống p05 = 10.46 tok/s trong mô hình phân tích 300s.
+- Con số 18.0 tok/s tụt 41.9% xuống p05 = 10.46 tok/s trong mô hình giải tích 300s.
 - Chính sách Hybrid Routing: MODERATE -> 2 threads, SEVERE -> 1 thread / cloud, CRITICAL -> unload!
 :::
 
@@ -55,7 +55,7 @@ plt.show()
 - Nhấn mạnh thuật ngữ chính xác: gọi là "đảo nhãn top-1" (*top-1 flip*), tránh nhầm sang nghĩa đổi dấu cộng/trừ.
 :::
 
-## Perfetto & Telemetry sạch PII
+## Perfetto & Telemetry không chứa PII
 
 - Có sẵn **`android/edge_trace.pbtxt`** trong repo (`sched_switch`, `cpu_frequency`, `atrace`).
 - Đánh dấu pha bằng `Trace.beginSection("slm_prefill")` / `ATrace_beginSection`.
@@ -77,11 +77,11 @@ flowchart LR
 ```
 
 - **`mobile_conv` (QDQ):** **`98.44%`** Top-1 · **`smol_mlp` (Dyn UINT8):** **`98.44%`** Top-1.
-- Trượt bất kỳ cổng nào ⇒ **`sys.exit(1)`** chặn CI ngay!
+- Chỉ cần không đạt 1 tiêu chí kiểm duyệt ⇒ **`sys.exit(1)`** chặn CI ngay!
 
 ::: {.notes}
 - Mở trực tiếp trang `reports/latest-release-gate.html` cho học viên xem ma trận 5 model × 3 tier máy cực gọn.
-- Bản v2 giữ nguyên ngưỡng strict >= 95% trên 64 mẫu eval, không hạ ngầm xuống 93%.
+- Bản v2 giữ nguyên ngưỡng strict >= 95% trên 64 mẫu eval, không tự ý nới lỏng xuống 93%.
 :::
 
 ## Dual-Slot Rollback & Staged Rollout
@@ -94,12 +94,12 @@ flowchart LR
 - Cho thấy Remote Config kill-switch giúp quay lại v1 tức thì mà không bắt user tải lại 500 MB.
 :::
 
-## 20-Point Checklist (`[P0]` Blockers)
+## Checklist 20 hạng mục (Các tiêu chí `[P0]` chặn phát hành)
 
-- **No `NnApiDelegate`** · **NDK r27+, `ORT >= 1.22`, `16 KB` (`0x4000`)**.
-- **`proguard-rules.pro` (R8)** · **off Main Thread + `AutoCloseable`**.
-- **Null-safe JNI + `std::memmove`** · **`mmap()` + `SHA-256` + `ATOMIC_MOVE`**.
-- **`TRIM_MEMORY_BACKGROUND`** · **Fail-closed gate** · **PII-free telemetry**.
+- **Không dùng `NnApiDelegate`** · **NDK r27+, `ORT >= 1.22`, `16 KB` (`0x4000`)**.
+- **`proguard-rules.pro` (R8)** · **Chạy ngoài Main Thread + `AutoCloseable`**.
+- **JNI an toàn `nullptr` + `std::memmove`** · **`mmap()` + `SHA-256` + `ATOMIC_MOVE`**.
+- **`TRIM_MEMORY_BACKGROUND`** · **Release Gate fail-closed** · **Telemetry không chứa PII**.
 
 ::: {.notes}
 - Kết thúc Slide 04, chuyển sang Slide 05: quy trình dev thực tế và simulator 0 đồng.

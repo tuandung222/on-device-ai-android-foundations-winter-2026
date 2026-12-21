@@ -1,5 +1,5 @@
 ---
-title: "Module 09 — Quy trình Dev A–Z & Simulator / Cloud Device (0 Đồng Mua Máy)"
+title: "Module 09 — Quy trình Dev A–Z & Giả lập / Cloud Device (Chi phí thiết bị 0 đồng)"
 subtitle: "Setup macOS/Linux/Windows, chạy thật edge_cli_smoke trên AVD 16 KB, Device Streaming, Qualcomm AI Hub & Test Lab"
 ---
 
@@ -8,8 +8,8 @@ subtitle: "Setup macOS/Linux/Windows, chạy thật edge_cli_smoke trên AVD 16 
 ::: {.callout-note}
 ## Mục tiêu bài học
 - Cài đặt trọn bộ môi trường dev Android On-Device AI (**SDK Manager GUI hoặc CLI `sdkmanager`/`avdmanager`**, `NDK r27+`, `CMake 3.22.1`, **AVD 16 KB**) trên **macOS Apple Silicon, Linux, hoặc Windows PowerShell**.
-- Biên dịch và **chạy thật** binary C++20 **`edge_cli_smoke`** (kiểm tra `sysconf(_SC_PAGESIZE) = 16384`) ngay trên Android Emulator 16 KB qua `adb`.
-- Phân biệt rõ **5 nền tảng 0 đồng**: Host CPU CI, **AVD 16 KB**, **Android Device Streaming (Firebase Spark ~30 phút/tháng/project)**, **Qualcomm AI Hub (`qai_hub`)**, và **Firebase Test Lab Spark (`10` ảo + `5` thật/ngày)**.
+- Biên dịch và **chạy thật** chương trình CLI C++20 **`edge_cli_smoke`** (kiểm tra `sysconf(_SC_PAGESIZE) = 16384`) ngay trên Android Emulator 16 KB qua `adb`.
+- Phân biệt rõ **5 nền tảng miễn phí (0 đồng)**: Host CPU CI, **AVD 16 KB**, **Android Device Streaming (Firebase Spark ~30 phút/tháng/project)**, **Qualcomm AI Hub (`qai_hub`)**, và **Firebase Test Lab Spark (`10` lượt máy ảo + `5` lượt máy thật/ngày)**.
 - Biết dùng **`llvm-readelf -lW` / `llvm-objdump -p`**, **`ndk-stack`** / **LLDB** để debug crash C++, và **`scrcpy`** khi làm việc với máy thật.
 :::
 
@@ -23,12 +23,12 @@ Ngược lại, **tuyệt đối không tin con số `ms` hoặc `tok/s` đo tr�
 flowchart LR
     L1["Tầng 1 · ~5 giây (0 đồng)<br/>Host CPU / Python CI<br/>Export · Quant · Parity · Gate"] --> L2["Tầng 2 · ~30 giây (0 đồng)<br/>NDK Cross-Compile CLI<br/>edge_cli_smoke + readelf -lW"]
     L2 --> L3["Tầng 3 · ~2 phút (0 đồng)<br/>Android Emulator (AVD 16 KB)<br/>UI · JNI · onTrimMemory · Thermal sim"]
-    L3 --> L4["Tầng 4 · Free Cloud Quota (0 đồng)<br/>Device Streaming (~30 min/tháng)<br/>QAI Hub (Hexagon NPU)<br/>Test Lab (5 physical/ngày)"]
+    L3 --> L4["Tầng 4 · Free Cloud Quota (0 đồng)<br/>Device Streaming (~30 phút/tháng)<br/>QAI Hub (Hexagon NPU)<br/>Test Lab (5 máy thật/ngày)"]
 ```
 
 ## 2. Cài đặt môi trường từ số 0 (macOS · Linux · Windows)
 
-> *Mẹo giao diện Android Studio lần đầu:* ở màn hình **Welcome**, vào **More Actions → SDK Manager** (sau khi mở project mới nằm ở **Tools → SDK Manager**).
+> *Mẹo giao diện Android Studio lần đầu:* ở màn hình **Welcome**, vào **More Actions → SDK Manager** (sau khi mở project, mục này mới nằm ở **Tools → SDK Manager**).
 > *Phân biệt System Image:* **`Google APIs`** cho phép `adb root` (tiện debug file `/data/local/tmp`), còn **`Google Play`** giống máy người dùng thật hơn (khóa `adb root` nhưng có Play Store để test AI Pack).
 
 ::: {.panel-tabset}
@@ -123,23 +123,23 @@ adb shell cmd thermalservice reset     # BẮT BUỘC reset sau khi test xong!
 adb logcat -d | "$ANDROID_NDK_HOME/ndk-stack" -sym build-android
 ```
 
-*(Ghi chú debug thực chiến: trong Android Studio chọn **Run → Debug App** với debugger type **Dual (Java + Native)** để đặt breakpoint LLDB thẳng vào `jni_bridge.cpp`. Khi dùng máy thật qua USB, cài thêm **`scrcpy`** để phản chiếu màn hình điện thoại lên laptop độ trễ cực thấp.)*
+*(Ghi chú debug thực chiến: trong Android Studio chọn **Run → Debug App** với debugger type **Dual (Java + Native)** để đặt breakpoint LLDB thẳng vào `jni_bridge.cpp`. Khi dùng máy thật qua USB, cài thêm **`scrcpy`** để chiếu màn hình điện thoại lên laptop (screen mirroring) với độ trễ cực thấp.)*
 
-## 3. So sánh 5 nền tảng Simulator & Cloud Device Farm (0 đồng)
+## 3. So sánh 5 nền tảng Giả lập & Cloud Device Farm (miễn phí / 0 đồng)
 
-| Nền tảng | Chi phí / Quota | NPU thật? | `16 KB` & JNI? | Đo `ms` / `tok/s` tin được? | Dùng tốt nhất cho |
+| Nền tảng | Chi phí / Quota | NPU thật? | `16 KB` & JNI? | Số đo `ms` / `tok/s` đáng tin cậy? | Dùng tốt nhất cho |
 | --- | --- | :---: | :---: | :---: | --- |
-| **Host CPU / Python CI** | `0` đồng | Không | Không | Không (chỉ regression) | Vòng lặp ~5s: export, quantize, parity, Release Gate |
-| **Android Emulator (AVD 16 KB)** | `0` đồng (local) | Không | **Có** | Không (chỉ chức năng) | Compose UI, C++20 JNI, `16 KB`, `onTrimMemory`, `thermalservice` |
+| **Host CPU / Python CI** | `0` đồng | Không | Không | Không (chỉ bắt suy giảm tương đối) | Vòng lặp ~5s: export, quantize, parity, Release Gate |
+| **Android Emulator (AVD 16 KB)** | `0` đồng (local) | Không | **Có** | Không (chỉ kiểm thử chức năng) | Compose UI, C++20 JNI, `16 KB`, `onTrimMemory`, `thermalservice` |
 | **Android Device Streaming** (Firebase Spark) | `0` đồng (`~30 phút`/tháng/project) | **Có** | **Có** | **Có** | Debug trực tiếp máy Pixel/Samsung/Xiaomi/OPPO thật qua **ADB over SSL** |
 | **Qualcomm AI Hub** (`qai_hub`) | `0` đồng (dev tier) | **Có** (Hexagon) | Không (model-only) | **Có** (từng layer) | Compile & profile NPU/GPU/CPU trên Snapdragon cloud thật |
-| **Firebase Test Lab** (Spark Plan) | `0` đồng (`10` ảo + `5` thật/ngày) | **Có** (máy thật) | **Có** | **Có** | Espresso / Instrumentation / Robo CI (reset `00:00 PST`) |
+| **Firebase Test Lab** (Spark Plan) | `0` đồng (`10` lượt máy ảo + `5` lượt máy thật/ngày) | **Có** (máy thật) | **Có** | **Có** | Espresso / Instrumentation / Robo CI (reset `00:00 PST`) |
 
 ### 3.1 Kết nối Qualcomm AI Hub (`qai_hub`) đúng chuẩn `uv`
 
 1. Đăng ký tài khoản Qualcomm ID tại `https://app.aihub.qualcomm.com` → **Account → Settings → API Token**.
 2. Chạy `make capstone` để tạo sẵn file `artifacts/capstone/mobile_conv_fp32.onnx`.
-3. Cài tạm bằng `uv` (không làm bẩn `pyproject.toml` của repo):
+3. Cài tạm bằng `uv` (không làm phát sinh thêm dependency trong `pyproject.toml` của repo):
 
 ```bash
 uv run --with qai-hub qai-hub configure --api_token "<YOUR_API_TOKEN>"
@@ -164,9 +164,9 @@ print(summary)
 
 *(Đoạn trên là tham khảo — không chạy trong CI vì yêu cầu API token cá nhân. Với **Android Device Streaming**, mở **Device Manager → Device Streaming** trong Android Studio và tạo sẵn 1 project **Spark Plan** tại `console.firebase.google.com`.)*
 
-## 4. Thực hành chạy thật: Chọn môi trường & Parser ELF 16 KB (hỗ trợ cả 2 dòng GNU!)
+## 4. Thực hành: Chọn môi trường dev & Parser kiểm tra ELF 16 KB (hỗ trợ cả định dạng ngắt 2 dòng của GNU `readelf`)
 
-**Để ý điều gì trước khi chạy:** Test kiểm tra được **cả 3 định dạng thật**: `readelf -lW` (1 dòng), **GNU `readelf -l` (ngắt 2 dòng!)**, và `llvm-objdump -p` (`align 2**14`).
+**Điểm cần chú ý trước khi chạy:** Đoạn kiểm thử này xử lý chính xác **cả 3 định dạng đầu ra thực tế**: `readelf -lW` (1 dòng), **GNU `readelf -l` (ngắt 2 dòng!)**, và `llvm-objdump -p` (`align 2**14`).
 
 ```{python}
 from edge_android.dev_workflow import recommend_dev_environment
@@ -238,9 +238,9 @@ fig.tight_layout()
 plt.show()
 ```
 
-**Rút ra gì?**
+**Kết quả rút ra:**
 - Cả 3 định dạng kiểm tra ELF thật đều được parser nhận diện chính xác (đặc biệt mẫu `objdump -p` pha trộn `2**14` và `2**12` bị đánh dấu **`FAIL`** ngay vì `min_align = 4096 B`!).
-- Ma trận trực quan chỉ rõ: **AVD 16 KB** lo trọn UI/JNI/`16 KB`/thermal-sim; **Qualcomm AI Hub** lo NPU thật; **Device Streaming** lo kiểm chứng release cuối trên máy vật lý.
+- Ma trận trực quan chỉ rõ: **AVD 16 KB** đảm nhiệm UI/JNI/`16 KB`/mô phỏng nhiệt; **Qualcomm AI Hub** phục vụ đo NPU thật; **Device Streaming** dùng để xác minh bản release cuối trên máy vật lý.
 
 ::: {.callout-warning}
 ## 4 bẫy phổ biến khi dev không có máy thật
@@ -252,24 +252,24 @@ plt.show()
 
 ::: {.callout-tip}
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 09)
-1. **80% công việc làm miễn phí** trên Host Python + AVD 16 KB; chỉ tiêu free quota cloud (Device Streaming / QAI Hub) cho bước đo thật cuối cùng.
-2. **Đẩy executable `edge_cli_smoke`**, không đẩy `.so` rồi cố execute.
+1. **80% công việc làm miễn phí** trên Host Python + AVD 16 KB; chỉ dùng hạn mức miễn phí (`free quota`) trên cloud (Device Streaming / QAI Hub) cho bước đo thực tế cuối cùng.
+2. **Chỉ đưa (`adb push`) tệp thực thi `edge_cli_smoke` lên máy ảo**, không chạy trực tiếp file thư viện `.so`.
 3. **Dùng `llvm-readelf -lW` hoặc `llvm-objdump -p`** để tránh lỗi ngắt dòng 64-bit của GNU `readelf -l`.
 4. **Trên Android 14+, test `BACKGROUND` và `UI_HIDDEN`** thay cho `RUNNING_CRITICAL`.
 :::
 
 ## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
 
-1. **Chẩn đoán ELF (Concept check):** Một thư viện có 2 đoạn `LOAD`: `align 2**14` và `align 2**12`. Nó có qua cổng kiểm duyệt 16 KB của Google Play không?
-2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 4.1, đổi `host_os="windows_x86_64"` và `has_physical_phone=True` cho `npu_latency_profile` — kiểm tra `emulator_system_image` và `primary` trả về.
+1. **Chẩn đoán ELF (Concept check):** Một thư viện có 2 phân đoạn (segment) `LOAD`: `align 2**14` và `align 2**12`. Nó có vượt qua kiểm duyệt 16 KB của Google Play không?
+2. **Sửa code thực hành (Hands-on tweak):** Trong đoạn code đầu tiên ở Mục 4, đổi `host_os="windows_x86_64"` và `has_physical_phone=True` cho `npu_latency_profile` — kiểm tra `emulator_system_image` và `primary` trả về.
 3. **Quy trình làm việc:** Bạn dùng laptop Linux Intel và chỉ có 30 phút miễn phí/tháng trên **Android Device Streaming**. Làm sao tận dụng tối đa 30 phút đó?
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. **KHÔNG!** `min_align = min(16384, 4096) = 4096 < 16384`. Mọi đoạn `LOAD` đều phải đạt tối thiểu `16384` (`0x4000` / `2**14`).
+1. **KHÔNG!** `min_align = min(16384, 4096) = 4096 < 16384`. Mọi phân đoạn (segment) `LOAD` đều phải đạt tối thiểu `16384` (`0x4000` / `2**14`).
 2. `emulator_system_image` tự động chuyển sang **`x86_64`**; `primary` vẫn là **`Qualcomm AI Hub (qai_hub SDK)`** (vì `secondary` là máy USB thật).
-3. Hoàn tất toàn bộ export, quantization, unit test, `edge_cli_smoke` và Compose UI trên **Host CI + AVD `x86_64`** trước. Chỉ mở phiên Device Streaming 10 phút khi đã có sẵn APK `arm64-v8a` release hoàn chỉnh để đo **cold/warm, `dumpsys meminfo`, và kéo `edge.perfetto-trace`** về máy phân tích offline (vì thiết bị remote sẽ tự wipe khi ngắt kết nối!).
+3. Hoàn tất toàn bộ export, quantization, unit test, `edge_cli_smoke` và Compose UI trên **Host CI + AVD `x86_64`** trước. Chỉ mở phiên Device Streaming 10 phút khi đã có sẵn APK `arm64-v8a` release hoàn chỉnh để đo **cold/warm, `dumpsys meminfo`, và tải (`adb pull`) file `edge.perfetto-trace`** về máy phân tích offline (vì thiết bị từ xa sẽ tự xóa sạch dữ liệu / khôi phục cài đặt gốc khi ngắt kết nối!).
 </details>
 
 ## 6. Tài liệu tham khảo

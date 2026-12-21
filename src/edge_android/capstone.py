@@ -161,7 +161,7 @@ def _render_report_qmd(
     )
     overall_badge = "PASS" if manifest.gate_passed else "FAIL"
     sdk_line = (
-        f"- **Run date:** `{run_date}` · **Target SDK:** API `{manifest.target_sdk}` "
+        f"- **Ngày chạy:** `{run_date}` · **Target SDK:** API `{manifest.target_sdk}` "
         f"· **Page alignment:** `{manifest.page_size_bytes}` bytes (`16 KB`)"
     )
     audit_line = (
@@ -180,8 +180,21 @@ def _render_report_qmd(
         "| KL Div | Top-1 | Cold (ms) | Warm p95 (ms) |"
     )
     feas_header = (
-        "| Model | Weights | KV-Cache | Low 4 GB (1126 MiB) "
-        "| Mid 6 GB (1843 MiB) | Flagship 12 GB (4096 MiB) |"
+        "| Model | Weights | KV-Cache | Phổ thông 4 GB (1,126 MiB) "
+        "| Tầm trung 6 GB (1,843 MiB) | Flagship 12 GB (4,096 MiB) |"
+    )
+    feas_title = (
+        "## 3. Ma trận đánh giá khả năng đáp ứng RAM trên Android "
+        "(INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)"
+    )
+    feas_note = (
+        "Giả định tỷ lệ trọng số thường trú trong RAM (active weight residency) "
+        "`residency = 0.85` (kiểm chứng trên máy thật bằng `dumpsys meminfo`)."
+    )
+    latency_note = (
+        "*(Ghi chú: độ trễ `Cold` / `Warm p95` đo trên CPU runner Linux/macOS để phát hiện\n"
+        "suy giảm hiệu năng tương đối (relative regression), không đại diện cho độ trễ\n"
+        "thực tế (ms) trên điện thoại Android.)*"
     )
     return f"""---
 title: "Báo cáo Release Gate tự động"
@@ -198,30 +211,29 @@ subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — {run_date}"
 
 ## 1. Tối ưu đồ thị ONNX (Mobile ConvNet)
 
-| Mức tối ưu ORT | Số node | Kích thước | Max abs diff vs FP32 |
+| Mức tối ưu ORT | Số node | Kích thước | Sai số tuyệt đối tối đa (vs FP32) |
 | --- | ---: | ---: | ---: |
 {opt_lines}
 
-## 2. Quantization Parity & Cold/Warm Release Gate
+## 2. Đối chiếu chất lượng lượng tử hóa & Release Gate (Cold/Warm)
 
 {parity_header}
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 {parity_table}
 
-*(Ghi chú: độ trễ `Cold` / `Warm p95` đo trên CPU runner Linux/macOS để bắt hồi quy tương đối,
-không đại diện cho tốc độ ms trên điện thoại Android thật.)*
+{latency_note}
 
-## 3. Ma trận khả thi bộ nhớ Android (INT4 g=64, KV FP16, `seq_len=2048`, `mmap=True`)
+{feas_title}
 
-Giả định tỷ lệ working-set active weights `residency = 0.85` (đo thực địa bằng `dumpsys meminfo`).
+{feas_note}
 
 {feas_header}
 | --- | ---: | ---: | :---: | :---: | :---: |
 {feas_lines}
 
-## 4. Android Production Skeleton Audit (`android/`)
+## 4. Kiểm tra khung dự án Android Production (`android/`)
 
-| Compliance Check | Trạng thái |
+| Tiêu chí kiểm tra | Trạng thái |
 | --- | --- |
 {audit_lines}
 

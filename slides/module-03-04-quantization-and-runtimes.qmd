@@ -20,17 +20,17 @@ format:
 - Nhấn mạnh đây là lý do phải có per-channel / group-wise và SmoothQuant.
 :::
 
-## `INT32` Accumulator & 4 Cross-Terms bất đối xứng
+## Bộ cộng tích lũy `INT32` & 4 hạng tử khi nhân ma trận bất đối xứng
 
 $$
 (Q_A - Z_A)(Q_B - Z_B) =
 \underbrace{Q_A Q_B}_{\text{INT32 GEMM}}
 \underbrace{- Z_A \sum Q_B}_{\text{offline}}
-\underbrace{- Z_B \sum Q_A}_{\text{tốn runtime!}}
+\underbrace{- Z_B \sum Q_A}_{\text{tốn chi phí lúc chạy!}}
 + K Z_A Z_B
 $$
 
-- **Ép weight đối xứng ($Z_B = 0$)** ⇒ xóa sạch phép cộng activation runtime!
+- **Ép trọng số đối xứng ($Z_B = 0$)** ⇒ xóa sạch phép cộng activation tại thời điểm chạy (runtime)!
 - `K = 4,096`: tích max `66,064,384` (tràn `INT16`, an toàn trong **`INT32`**).
 
 ::: {.notes}
@@ -52,7 +52,7 @@ best = max(rows, key=lambda r: r["sqnr_db"])
 ax.annotate(f"Đỉnh alpha=0.5\n{best['sqnr_db']:.2f} dB (+{best['sqnr_db']-rows[0]['sqnr_db']:.2f} dB)",
             xy=(0.5, best["sqnr_db"]), xytext=(0.57, best["sqnr_db"] - 4.0),
             fontsize=8.8, arrowprops=dict(arrowstyle="->", color="#1b9e77"))
-ax.set_xlabel("alpha (0 = độ khó ở activation, 1 = đẩy hết sang weight)")
+ax.set_xlabel("alpha (0 = độ khó lượng tử hóa ở activation, 1 = đẩy hết sang trọng số)")
 ax.set_ylabel("SQNR (dB)")
 ax.grid(True, alpha=0.25)
 fig.tight_layout()
@@ -64,7 +64,7 @@ plt.show()
 - So sánh ngắn với AWQ (1% salient weights), GPTQ (Hessian), SpinQuant (learned orthogonal rotations).
 :::
 
-## ORT PTQ trên 64 mẫu eval held-out
+## ORT PTQ trên 64 mẫu đánh giá độc lập (held-out)
 
 | Model / Mode | Size (KB) | Ratio | Cosine | KL Div | Top-1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -78,7 +78,7 @@ plt.show()
 - Cả hai mô hình vượt ngưỡng chặt >= 95% trên 64 mẫu eval.
 :::
 
-## Cảnh báo Deprecation Bắt Buộc (Android 15+)
+## Cảnh báo ngừng hỗ trợ (Deprecated) bắt buộc tránh trên Android 15+
 
 - **Android NNAPI:** Chính thức **deprecated từ Android 15 (`API 35`)** — không dùng `NnApiDelegate`.
 - **MediaPipe LLM (`tasks-genai`):** Chỉ ở chế độ **maintenance-only**.
@@ -102,11 +102,11 @@ flowchart LR
 ```
 
 ::: {.notes}
-- Nhấn mạnh các điểm khác biệt về dung lượng `.so`: full ORT ~15–30 MB nên cần strip ops nếu APK chặt.
+- Nhấn mạnh các điểm khác biệt về dung lượng `.so`: bản ORT đầy đủ nặng ~15–30 MB nên cần loại bỏ toán tử dư thừa (strip ops) nếu giới hạn dung lượng APK bị siết chặt.
 - Litertlm-android nằm ở kho Google Maven `google()`, không phải Maven Central.
 :::
 
-## Thread Oversubscription trên CPU
+## Cấp phát thừa luồng (Thread Oversubscription) trên CPU
 
 ```{python}
 #| echo: false
@@ -142,12 +142,12 @@ plt.show()
 - Trên điện thoại big.LITTLE, ghim 2–4 threads (Prime + Big) và đặt allow_spinning=False để tiết kiệm pin.
 :::
 
-## Quy tắc mang về (Modules 03–04)
+## Điểm cốt lõi cần nhớ (Module 03–04)
 
-1. **`+1 bit ≈ +6 dB SQNR`**; ép weight đối xứng ($Z_B=0$), dùng **SmoothQuant (`alpha=0.5`)** cho outlier.
-2. **Đừng quên `finfo(float16).tiny`** khi tự cài INT4.
+1. **`+1 bit ≈ +6 dB SQNR`**; ép trọng số đối xứng ($Z_B=0$), dùng **SmoothQuant (`alpha=0.5`)** cho outlier.
+2. **Đừng quên `finfo(float16).tiny`** khi tự triển khai (implement) INT4.
 3. **Không dùng `NnApiDelegate`**; chọn đúng **LiteRT-LM / ExecuTorch 1.0 / ORT / `llama.cpp` / AICore**.
-4. **Đặt `2–4` threads** (Prime + Big) và theo dõi đỉnh bộ nhớ của `cpu_mem_arena`.
+4. **Đặt `2–4` threads** (Prime + Big) và theo dõi mức RAM đỉnh (peak memory) của `cpu_mem_arena`.
 
 ::: {.notes}
 - Chuyển tiếp sang Slide 03: cấu trúc KV-cache của SLM & hệ điều hành Android.

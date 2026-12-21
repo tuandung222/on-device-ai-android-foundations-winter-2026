@@ -26,7 +26,7 @@ website:
         href: docs/01-mobile-silicon-roofline.qmd
       - text: "Slides"
         href: slides/index.qmd
-      - text: "Dev & Simulator"
+      - text: "Dev & Giả lập"
         href: docs/09-dev-workflow-and-emulators.qmd
       - text: "Release Gate"
         href: reports/latest-release-gate.qmd

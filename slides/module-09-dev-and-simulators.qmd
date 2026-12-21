@@ -1,5 +1,5 @@
 ---
-title: "Slide 05 — Dev Workflow A–Z & Simulator 0 Đồng"
+title: "Slide 05 — Dev Workflow A–Z & Giả lập 0 đồng"
 subtitle: "Module 09 · On-Device AI trên Android"
 format:
   revealjs:
@@ -59,19 +59,19 @@ plt.show()
 
 ::: {.notes}
 - Chỉ vào ô Real NPU & Valid ms/tok-s: chỉ Device Streaming, Qualcomm AI Hub, và Firebase Test Lab có máy thật!
-- Nhắc lại quota: Device Streaming ~30 min/tháng/project (Spark); Test Lab 10 ảo + 5 thật/ngày (reset 00:00 PST).
+- Nhắc lại quota: Device Streaming ~30 phút/tháng/project (Spark); Test Lab 10 lượt máy ảo + 5 lượt máy thật/ngày (reset 00:00 PST).
 :::
 
 ## Chạy thật `edge_cli_smoke` trên AVD 16 KB
 
-- **Bẫy cũ:** `.so` không thể execute trực tiếp trong `adb shell`!
+- **Bẫy thường gặp:** không thể chạy trực tiếp file `.so` trong `adb shell`!
 - **Đúng:** cross-compile **`edge_cli_smoke.cpp`** → `adb push` → `chmod +x` → chạy thật:
   - `edge_cli_smoke | sysconf(_SC_PAGESIZE)=16384 | dot=64.00 | status=PASS`
-- **Verify ELF 16 KB:** dùng **`llvm-readelf -lW`** hoặc **`llvm-objdump -p`** (`0x4000` / `2**14`).
+- **Kiểm tra ELF 16 KB:** dùng **`llvm-readelf -lW`** hoặc **`llvm-objdump -p`** (`0x4000` / `2**14`).
 
 ::: {.notes}
-- Nhấn mạnh GNU `readelf -l` thiếu cờ `-W` sẽ ngắt `LOAD` thành 2 dòng làm regex ngây thơ bị sai.
-- Parser trong `dev_workflow.py` đã hỗ trợ cả 3 định dạng (`-lW`, 2-line GNU, `objdump -p`).
+- Nhấn mạnh GNU `readelf -l` thiếu cờ `-W` sẽ ngắt `LOAD` thành 2 dòng làm regex viết đơn giản (naive) bị sai.
+- Parser trong `dev_workflow.py` đã hỗ trợ cả 3 định dạng (`-lW`, định dạng ngắt 2 dòng của GNU, `objdump -p`).
 :::
 
 ## Giả lập `onTrimMemory`, nhiệt độ & debug native
@@ -98,10 +98,10 @@ adb logcat -d | "$ANDROID_NDK_HOME/ndk-stack" -sym build-android
 
 - **`uv run --with qai-hub`:** cài sạch không làm nặng `pyproject.toml`.
 - Hoàn thiện UI/JNI/unit test trên **AVD local** trước.
-- Chỉ mở **Device Streaming (~30 phút/tháng)** khi đã có APK release `arm64-v8a` hoàn chỉnh để kéo **Perfetto trace & `dumpsys meminfo`** về máy phân tích offline.
+- Chỉ mở **Device Streaming (~30 phút/tháng)** khi đã có APK release `arm64-v8a` hoàn chỉnh để tải (`adb pull`) **Perfetto trace & `dumpsys meminfo`** về máy phân tích offline.
 
 ::: {.notes}
-- Nhắc lại thiết bị Device Streaming tự wipe và factory reset sau khi ngắt kết nối — luôn `adb pull` trace trước khi tắt!
+- Nhắc lại thiết bị Device Streaming tự xóa sạch dữ liệu (wipe / khôi phục cài đặt gốc) sau khi ngắt kết nối — luôn `adb pull` trace trước khi tắt!
 :::
 
 ## Tổng kết khóa học
@@ -112,5 +112,5 @@ adb logcat -d | "$ANDROID_NDK_HOME/ndk-stack" -sym build-android
 4. **Dev thông minh:** 4 vòng lặp 0 đồng + **fail-closed CI**.
 
 ::: {.notes}
-- Cảm ơn học viên và mời tự chạy `make test && make labs && make capstone` tại máy cá nhân.
+- Cảm ơn học viên và mời tự chạy `make test && make labs && make capstone` trên máy cá nhân.
 :::

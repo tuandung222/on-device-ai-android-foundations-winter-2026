@@ -1,29 +1,29 @@
 ---
-title: "Module 07 — Benchmark, Hồi quy Chất lượng & Telemetry"
-subtitle: "Cold vs Warm, Thermal Curve, Near-tie Top-1 Flips, Perfetto Config, Vietnamese Eval & Release Gate"
+title: "Module 07 — Benchmark, Kiểm soát Suy giảm Chất lượng & Telemetry"
+subtitle: "Cold vs Warm, Đường cong nhiệt, Đảo nhãn Top-1 sát nút, Cấu hình Perfetto, Đánh giá tiếng Việt & Release Gate"
 ---
 
 > **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 03](03-quantization-engineering.qmd), [06](06-android-ndk-memory-thermal-packaging.qmd) · **Môi trường** CPU (`onnxruntime`, `pydantic`) · *(Cách lấy trace trên máy ảo/cloud thật: xem [Module 09](09-dev-workflow-and-emulators.qmd))* · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Nhận diện **4 sai lầm benchmark phổ biến** trên Android (bỏ qua cold start, đo burst 10s bỏ qua hạ xung nhiệt, chỉ báo `mean` bỏ `p95`/`p99`, đo khi cắm sạc hoặc lấy số laptop suy ra điện thoại).
+- Nhận diện **4 sai lầm benchmark phổ biến** trên Android (bỏ qua cold start, đo ngắn hạn 10s bỏ qua hạ xung nhiệt, chỉ báo cáo giá trị trung bình `mean` mà bỏ qua `p95`/`p99`, đo khi cắm sạc hoặc lấy số laptop suy ra điện thoại).
 - Giải thích hiện tượng **Silent Quantization Drift**: `cosine_sim > 0.999` nhưng vẫn **đảo nhãn top-1** (`top-1 flip`) ở dấu câu JSON hoặc dấu thanh tiếng Việt (`hóa`/`hòa`).
 - Dùng đúng **`android/edge_trace.pbtxt`**, **Perfetto** (`ui.perfetto.dev`), **`adb dumpsys meminfo/thermalservice`**, và thiết kế **telemetry không chứa dữ liệu cá nhân (PII-free)**.
 - Chạy **Automated Release Gate** (`ReleaseGateThresholds`) kiểm tra chất lượng–dung lượng–độ trễ với ngưỡng chặt **`top1 >= 95%`**.
 :::
 
-*Cầu nối từ Module 06:* Sau khi ứng dụng chạy ổn định với OS/NDK, bạn cần một **hệ thống đo đạc đáng tin cậy** để chứng minh mô hình chạy nhanh bền vững và không âm thầm giảm chất lượng ngoài thực địa.
+*Cầu nối từ Module 06:* Sau khi ứng dụng chạy ổn định với OS/NDK, bạn cần một **hệ thống đo đạc đáng tin cậy** để chứng minh mô hình chạy nhanh bền vững và không âm thầm giảm chất lượng trên thiết bị thật.
 
 ## 1. Tại sao "18 tok/s trong phòng lab" chỉ còn ~10 tok/s khi dùng thật?
 
 Bốn lỗi đo lường khiến số liệu thử nghiệm lệch xa trải nghiệm người dùng thật:
 1. **Gộp hoặc bỏ qua `cold start`:** Lần đầu mở model phải `mmap` file, cấp phát arena và biên dịch GPU/NPU shader (chậm hơn hàng chục đến hàng trăm lần so với lượt chạy warm).
-2. **Đo burst 10 giây rồi kết luận:** Máy nguội đạt công suất đỉnh trong `30–45` giây đầu; sau đó OS ép hạ xung về ngưỡng nhiệt bền vững (`2.5–5.0 W`).
-3. **Chỉ báo `mean` thay vì `p50` / `p95` / `p99`:** Chỉ 1 đợt chuyển nhân big→Little hoặc contention `RenderThread` (luồng dựng hình giao diện) cũng làm người dùng thấy giật lag dù trung bình nhìn ổn.
-4. **Silent Quantization Drift:** Sai số nhỏ làm **đảo nhãn top-1** ở những token sát nút (dấu ngoặc JSON, chữ số, hoặc dấu thanh tiếng Việt có cùng gốc từ như **`hóa`** vs **`hòa`**) dù `cosine similarity` tổng thể vẫn trên `0.999`!
+2. **Chỉ đo ngắn hạn (`burst`) 10 giây rồi vội kết luận:** Máy nguội đạt công suất đỉnh trong `30–45` giây đầu; sau đó OS ép hạ xung về ngưỡng nhiệt bền vững (`2.5–5.0 W`).
+3. **Chỉ báo cáo trung bình (`mean`) thay vì `p50` / `p95` / `p99`:** Chỉ 1 đợt chuyển nhân big→Little hoặc tranh chấp tài nguyên với `RenderThread` (luồng dựng hình giao diện) cũng làm người dùng thấy giật lag dù trung bình nhìn ổn.
+4. **Silent Quantization Drift:** Sai số nhỏ làm **đảo nhãn top-1** ở những token sát nút (dấu ngoặc JSON, chữ số, hoặc các từ tiếng Việt chỉ khác nhau ở dấu thanh như **`hóa`** và **`hòa`**) dù `cosine similarity` tổng thể vẫn trên `0.999`!
 
-## 2. Giao thức đo lường & Perfetto Playbook chuẩn
+## 2. Quy trình đo chuẩn & Hướng dẫn dùng Perfetto
 
 ```{mermaid}
 flowchart LR
@@ -31,11 +31,11 @@ flowchart LR
     WARM --> SUST["3. Sustained Thermal<br/>(5 phút · rút sạc · pin 40-60%)"]
     SUST --> QUAL["4. Task-Level Eval<br/>(Cosine + KL + Top-1 + JSON/vi-VN)"]
     QUAL --> GATE{"Release Gate<br/>(fail-closed)"}
-    GATE -->|"PASS"| SHIP["Staged Rollout<br/>(Telemetry sạch PII + Hybrid Cloud)"]
+    GATE -->|"PASS"| SHIP["Staged Rollout<br/>(Telemetry không chứa PII + Hybrid Cloud)"]
     GATE -->|"FAIL"| STOP["Chặn phát hành & Debug"]
 ```
 
-### 2.1 Kịch bản đo thực địa bằng `adb` + `android/edge_trace.pbtxt`
+### 2.1 Kịch bản đo trên thiết bị thật bằng `adb` + `android/edge_trace.pbtxt`
 
 Luôn đo trên bản **release build (bật R8, không gắn debugger)**, rút sạc USB, độ sáng màn hình cố định (ví dụ 50%), để máy nghỉ `5 phút` giữa hai lần thử nghiệm để ổn định nhiệt độ ban đầu, và báo cáo **khoảng tin cậy / kiểm định `p95` (ví dụ Mann-Whitney U hoặc bootstrap)** khi so sánh A/B:
 
@@ -55,22 +55,22 @@ adb pull /data/misc/perfetto-traces/edge.perfetto-trace ./edge.perfetto-trace
 
 *(Ghi chú mã nguồn: bạn có thể gắn nhãn chính xác pha `prefill` / `decode` trong trace bằng `Trace.beginSection("slm_prefill")` phía Kotlin hoặc `ATrace_beginSection("slm_decode")` phía C++ NDK. File `android/edge_trace.pbtxt` có sẵn trong repo đã bật `sched_switch`, `cpu_frequency`, và `atrace_categories: gfx/view/am`.)*
 
-### 2.2 Telemetry sạch quyền riêng tư & Chính sách Hybrid Routing
+### 2.2 Telemetry bảo vệ quyền riêng tư (không chứa PII) & Chính sách Hybrid Routing
 
-Với on-device AI, **không gửi raw prompt, nội dung chat, hay định danh cá nhân (PII)** về server. Chỉ ghi nhận số liệu cấu trúc: `soc_model`, `ram_tier`, `thermal_status`, `cold_init_ms`, `ttft_ms`, `tpot_p50_ms`, `tpot_p95_ms`, `peak_pss_mib`, `json_valid_bool`, `fallback_reason`.
+Với on-device AI, **không gửi raw prompt, nội dung chat, hay định danh cá nhân (PII)** về server. Chỉ ghi nhận các chỉ số có cấu trúc: `soc_model`, `ram_tier`, `thermal_status`, `cold_init_ms`, `ttft_ms`, `tpot_p50_ms`, `tpot_p95_ms`, `peak_pss_mib`, `json_valid_bool`, `fallback_reason`.
 
 | Điều kiện runtime | Hành động định tuyến | Mục tiêu |
 | --- | --- | --- |
 | `THERMAL_STATUS <= LIGHT` & `headroom >= 30%` | **On-device full** (`4` threads, `256` tokens) | Riêng tư, độ trễ thấp, `0` chi phí cloud |
 | `THERMAL_STATUS == MODERATE` | **On-device throttled** (`2` threads, `160` tokens) | Kéo dài thời gian trước khi chạm `SEVERE` |
 | `THERMAL_STATUS == SEVERE` hoặc thiếu RAM | **Minimal local / Cloud** (nếu user opt-in) | Giữ máy mát và UI mượt |
-| `THERMAL_STATUS >= CRITICAL` hoặc `TRIM_MEMORY_BACKGROUND` | **Unload model + Cloud fallback** | Tránh bị `lmkd` thu hồi tiến trình |
+| `THERMAL_STATUS >= CRITICAL` hoặc `TRIM_MEMORY_BACKGROUND` | **Unload model + Cloud fallback** | Tránh bị `lmkd` tắt (kill) tiến trình |
 
-## 3. Thực hành chạy thật (3 thí nghiệm tách bạch, bảng gọn)
+## 3. Thực hành: Ba thí nghiệm đo lường cốt lõi
 
 ### 3.1 Tách biệt `Cold Start` vs `Warm p50 / p95 / p99` (ORT CPU)
 
-**Để ý điều gì trước khi chạy:** Ngay cả trên CPU host không có bước biên dịch shader GPU, `cold_init_plus_first_ms` vẫn lớn hơn `warm_p50_ms` hàng trăm đến hàng nghìn lần! *(Số `ms` tuyệt đối phụ thuộc phần cứng máy chạy; không suy diễn trực tiếp sang Android.)*
+**Điểm cần chú ý trước khi chạy:** Ngay cả trên CPU host không có bước biên dịch shader GPU, `cold_init_plus_first_ms` vẫn lớn hơn `warm_p50_ms` hàng trăm đến hàng nghìn lần! *(Số `ms` tuyệt đối phụ thuộc phần cứng máy chạy; không suy diễn trực tiếp sang Android.)*
 
 ```{python}
 import tempfile
@@ -100,11 +100,11 @@ print(
 )
 ```
 
-**Rút ra gì?** Nếu trộn lẫn lượt chạy đầu tiên vào trung bình `mean`, chỉ cần 1 cold run cũng làm sai lệch hoàn toàn báo cáo độ trễ của bạn. Trên tập **64 mẫu eval**, `smol_mlp` Dynamic UINT8 đạt **`98.44%` Top-1** (khớp với báo cáo Capstone!).
+**Kết quả rút ra:** Nếu trộn lẫn lượt chạy đầu tiên vào trung bình `mean`, chỉ cần 1 cold run cũng làm sai lệch hoàn toàn báo cáo độ trễ của bạn. Trên tập **64 mẫu đánh giá**, `smol_mlp` Dynamic UINT8 đạt **`98.44%` Top-1** (khớp với báo cáo Capstone!).
 
-### 3.2 Minh họa `Near-Tie Top-1 Flip` & Kiểm duyệt Release Gate chặt
+### 3.2 Minh họa đảo nhãn Top-1 sát nút & Kiểm duyệt Release Gate nghiêm ngặt
 
-**Để ý điều gì trước khi chạy:** Hai logit gần nhau (`5.10` vs `5.04`, chênh lệch chỉ `0.06`) chỉ bị nhiễu `0.08` là **đảo nhãn top-1** dù `cosine_sim = 0.999915`. Sau đó xem `evaluate_release_gate` bắt cả 4 tình huống lỗi (`top-1 drop`, `latency regression`, `oversized`, `NaN`).
+**Điểm cần chú ý trước khi chạy:** Hai logit gần nhau (`5.10` vs `5.04`, chênh lệch chỉ `0.06`) chỉ bị nhiễu `0.08` là **đảo nhãn top-1** dù `cosine_sim = 0.999915`. Sau đó xem `evaluate_release_gate` bắt cả 4 tình huống lỗi (`top-1 drop`, `latency regression`, `oversized`, `NaN`).
 
 ```{python}
 import numpy as np
@@ -142,11 +142,11 @@ for label, cos, kl, top1, size_mb, p95_ms in cases:
     print(f"{label:<24} {'PASS' if r.passed else 'FAIL':<6} {failed}")
 ```
 
-**Rút ra gì?** Release Gate chặn chính xác cả lỗi chất lượng (`top1 < 0.95`), lỗi hiệu năng (`p95 > 15 ms`), lỗi kích thước (`> 50 MB`) lẫn số liệu hỏng (`NaN`).
+**Kết quả rút ra:** Release Gate chặn chính xác cả lỗi chất lượng (`top1 < 0.95`), lỗi hiệu năng (`p95 > 15 ms`), lỗi kích thước (`> 50 MB`) lẫn số liệu lỗi / bất thường (`NaN`).
 
-### 3.3 Đường cong suy giảm thông lượng do nhiệt (`300s`, mô hình phân tích)
+### 3.3 Đường cong suy giảm thông lượng do nhiệt (`300s`, mô hình giải tích)
 
-**Để ý điều gì trước khi xem hình:** So sánh tốc độ trung bình `10s` đầu (*burst*) với mức **`p05`** (*5% thời gian chậm nhất*) trong bài test liên tục 5 phút.
+**Điểm cần chú ý trước khi xem hình:** So sánh tốc độ trung bình `10s` đầu (*burst*) với mức **`p05`** (*5% thời gian chậm nhất*) trong bài test liên tục 5 phút.
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -168,43 +168,43 @@ ax.axhline(summary["burst_10s_avg_tps"], color="#2b8cbe", linestyle="--", label=
 ax.axhline(summary["sustained_p05_tps"], color="#b2182b", linestyle=":", label=f"Sustained p05 ({summary['sustained_p05_tps']} tok/s)")
 ax.set_xlabel("Thời gian chạy liên tục (giây)")
 ax.set_ylabel("Throughput (tok/s)")
-ax.set_title("Đường cong suy giảm hiệu năng do nhiệt (mô hình phân tích 300s)")
+ax.set_title("Đường cong suy giảm hiệu năng do nhiệt (mô hình giải tích 300s)")
 ax.legend(fontsize=8.2)
 ax.grid(True, alpha=0.25)
 fig.tight_layout()
 plt.show()
 ```
 
-**Rút ra gì?** Đừng bao giờ lên kế hoạch trải nghiệm người dùng dựa trên `18.0 tok/s` burst — sau 45s nhiệt tăng, tốc độ bền vững `p05` tụt **`41.9%`** xuống **`10.46 tok/s`**.
+**Kết quả rút ra:** Đừng bao giờ thiết kế trải nghiệm người dùng (UX) dựa trên tốc độ đỉnh (`burst`) `18.0 tok/s` — sau 45s nhiệt tăng, tốc độ bền vững `p05` tụt **`41.9%`** xuống **`10.46 tok/s`**.
 
 ::: {.callout-warning}
-## Giới hạn trung thực của benchmark trên laptop
-Số đo trên CPU laptop/CI **chỉ dùng để phát hiện hồi quy tương đối** giữa hai commit. Để chốt tốc độ và nhiệt độ thực địa, bắt buộc chạy trên điện thoại thật qua USB hoặc miễn phí qua **Android Device Streaming / Qualcomm AI Hub** ([Module 09](09-dev-workflow-and-emulators.qmd)).
+## Giới hạn thực tế khi benchmark trên laptop (tránh ngộ nhận)
+Số đo trên CPU laptop/CI **chỉ dùng để phát hiện mức suy giảm hiệu năng tương đối (relative regression)** giữa hai commit. Để chốt tốc độ và nhiệt độ trên thiết bị thật, bắt buộc chạy trên điện thoại thật qua USB hoặc miễn phí qua **Android Device Streaming / Qualcomm AI Hub** ([Module 09](09-dev-workflow-and-emulators.qmd)).
 :::
 
 ::: {.callout-tip}
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 07)
 1. **Luôn tách `Cold init` khỏi `Warm p50 / p95 / p99`.**
 2. **Đo bền vững 5 phút không cắm sạc** — tốc độ burst 10s thường cao hơn thực tế `30–45%`.
-3. **Không tin mỗi `cosine_sim`:** kiểm tra **near-tie top-1 flips**, JSON schema validity, và dấu tiếng Việt NFC (`hóa`/`hòa`).
-4. **Telemetry sạch PII:** tuyệt đối không ghi raw prompt lên server.
+3. **Không tin mỗi `cosine_sim`:** kiểm tra **đảo nhãn top-1 ở mẫu sát nút (near-tie flip)**, JSON schema validity, và dấu tiếng Việt NFC (`hóa`/`hòa`).
+4. **Telemetry không chứa PII:** tuyệt đối không ghi raw prompt lên server.
 :::
 
 ## 4. Bài tập thực hành & Câu hỏi tự kiểm tra
 
 1. **Thiết kế Eval Suite tiếng Việt (Concept check):** Bạn phát hành `Qwen2.5-0.5B INT4` cho app tạo lịch nhắc việc tiếng Việt (xuất JSON `{task, time_iso}`). Nêu **4 chỉ số** bắt buộc trong Release Gate ngoài perplexity.
-2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 3.2, thử đổi `evaluate_release_gate` với `size_mb = -1.0` và `kl_div = float("-inf")`. Tại sao cổng fail-closed chặn ngay cả giá trị âm?
+2. **Sửa code thực hành (Hands-on tweak):** Trong đoạn code ở Mục 3.2, thử đổi `evaluate_release_gate` với `size_mb = -1.0` và `kl_div = float("-inf")`. Tại sao Release Gate theo cơ chế chặn mặc định khi lỗi (fail-closed) lại từ chối cả giá trị âm?
 3. **Tối ưu trải nghiệm Cold Start:** Nếu biên dịch shader GPU lần đầu tốn `4.5s`, nêu 2 kỹ thuật giảm thời gian chờ người dùng cảm nhận.
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. (a) **JSON schema validity rate** (parse hợp lệ), (b) **Slot F1 / Exact Match** cho `time_iso` và tên tiếng Việt giữ nguyên dấu NFC, (c) **Near-tie top-1 flip rate** trên cặp dấu sát nút (`hóa`/`hòa`, số/ngày), (d) **Sustained `p95` TTFT/TPOT & Peak PSS** trên máy tầm trung.
-2. Bản v2 của `evaluate_release_gate` ép `math.isfinite` và `size_mb > 0`, `kl_div >= 0`, `p95_latency_ms > 0` để chặn triệt để bug tính toán hoặc script parse log lỗi tạo số âm/vô cực.
+1. (a) **JSON schema validity rate** (parse hợp lệ), (b) **Slot F1 / Exact Match** cho `time_iso` và tên tiếng Việt giữ nguyên dấu NFC, (c) **Tỷ lệ đảo nhãn top-1 (near-tie top-1 flip rate)** trên các cặp token dễ nhầm có xác suất sát nút (như dấu thanh `hóa`/`hòa`, chữ số, ngày tháng), (d) **Sustained `p95` TTFT/TPOT & Peak PSS** trên máy tầm trung.
+2. Bản v2 của `evaluate_release_gate` ép `math.isfinite` và `size_mb > 0`, `kl_div >= 0`, `p95_latency_ms > 0` để chặn triệt để bug tính toán hoặc script đọc log bị lỗi làm sinh ra số âm hoặc vô cực.
 3. (a) Bật **shader/delegate serialization cache** xuống disk cho các lần mở sau; (b) **Warm-up bất đồng bộ** ngoài Main Thread khi user vào màn hình chat (hoặc chạy tạm nhánh CPU trong lúc shader GPU đang compile).
 </details>
 
-**Bước tiếp theo:** Ghép toàn bộ 7 module thành **pipeline CI fail-closed** và biên bản phát hành ở **[Module 08 — Capstone: Android Release Bundle](08-capstone-android-release-bundle.qmd)**.
+**Bước tiếp theo:** Ghép toàn bộ 7 module thành **pipeline CI fail-closed** và báo cáo kiểm duyệt phát hành ở **[Module 08 — Capstone: Android Release Bundle](08-capstone-android-release-bundle.qmd)**.
 
 ## 5. Tài liệu tham khảo
 

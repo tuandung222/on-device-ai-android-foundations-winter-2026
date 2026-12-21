@@ -1,5 +1,5 @@
 ---
-title: "Module 06 — Android OS, NDK, Nhiệt độ & Đóng gói Production"
+title: "Module 06 — Android OS, NDK, Quản lý nhiệt & Đóng gói Production"
 subtitle: "Cầu nối Python→Android, Zero-copy JNI, PSS/RSS/lmkd, API 34+ onTrimMemory, 16 KB Page Size, R8 & Play AI Packs"
 ---
 
@@ -9,45 +9,45 @@ subtitle: "Cầu nối Python→Android, Zero-copy JNI, PSS/RSS/lmkd, API 34+ on
 ## Mục tiêu bài học
 - Đọc hiểu trực tiếp các mẫu **Kotlin + C++20 JNI + Gradle + CMake** ngay trong bài mà không cần nhảy tab qua lại.
 - Phân biệt rạch ròi **JVM Heap**, **Anonymous Dirty RSS**, **File-backed `mmap`**, **`PSS`**, và cơ chế **`lmkd`** (`oom_score_adj`).
-- Áp dụng đúng chuẩn **Android 14/15+**: **`TRIM_MEMORY_BACKGROUND`** (tránh lỗi unload ở `UI_HIDDEN` và hằng deprecated `RUNNING_CRITICAL`), **R8/ProGuard JNI keep rules**, **`16 KB` page size (`onnxruntime-android:1.32.0`, NDK r27+)**, và **`com.android.ai-pack` (Play for On-Device AI)**.
+- Áp dụng đúng chuẩn **Android 14/15+**: **`TRIM_MEMORY_BACKGROUND`** (tránh lỗi unload ở `UI_HIDDEN` và hằng số đã ngừng khuyến nghị `RUNNING_CRITICAL`), **R8/ProGuard JNI keep rules**, **`16 KB` page size (`onnxruntime-android:1.32.0`, NDK r27+)**, và **`com.android.ai-pack` (Play for On-Device AI)**.
 - Hiểu luồng tải an toàn: **WorkManager / `SHA-256` / `fd.sync()` / `ATOMIC_MOVE`** để tránh crash `SIGBUS` khi rớt mạng.
 :::
 
-*Cầu nối từ Module 05:* Bạn đã tối ưu được KV-cache và thuật toán. Module này xử lý tầng hệ điều hành Android — nơi các lỗi *ngoài mô hình* (ANR, `lmkd`, R8, 16 KB page size, rớt mạng lúc tải model) xảy ra thường xuyên nhất trên production.
+*Cầu nối từ Module 05:* Bạn đã tối ưu được KV-cache và thuật toán. Module này xử lý tầng hệ điều hành Android — nơi các lỗi *tầng hệ thống (nằm ngoài bản thân mô hình AI)* (ANR, `lmkd`, R8, 16 KB page size, rớt mạng lúc tải model) xảy ra thường xuyên nhất trên production.
 
-## 1. Từ điển chuyển hệ nhanh: Python / PyTorch ↔ Android
+## 1. Bảng quy đổi khái niệm nhanh: Python / PyTorch ↔ Android
 
-Nếu bạn chưa từng mở Android Studio hay viết Kotlin/C++, chỉ cần nhớ 7 phép tương đương sau:
+Nếu bạn chưa từng mở Android Studio hay viết Kotlin/C++, chỉ cần nắm 7 cặp khái niệm tương đương sau:
 
 | Khái niệm Android / Linux | Tương đương dễ nhớ trong Python / PyTorch |
 | --- | --- |
-| **`Main Thread` (UI Thread) & `ANR`** | Giống `asyncio` event loop: nếu chặn >5 giây để load model, UI đơ và OS hiện hộp thoại *App Not Responding* (`ANR`) |
+| **`Main Thread` (UI Thread) & `ANR`** | Giống `asyncio` event loop: nếu làm nghẽn (block) luồng chính >5 giây để nạp model, UI đơ và OS hiện hộp thoại *App Not Responding* (`ANR`) |
 | **`Gradle` (`build.gradle.kts`)** | Tương đương `pyproject.toml` + `Makefile` (khai báo dependency, SDK, NDK, ABI) |
 | **`NDK` + `CMake`** | Bộ công cụ cross-compile C++ (tương tự build PyTorch C++ extension sang `arm64-v8a`) |
-| **`APK` vs `AAB`** | `.apk` giống file cài trực tiếp lúc dev; `.aab` là gói nộp Google Play để máy chủ tự tách theo máy + **AI Pack** |
-| **`R8 / ProGuard`** | Bộ nén/đổi tên bytecode Java/Kotlin ở bản release — nếu quên giữ tên JNI, bản release crash `UnsatisfiedLinkError` |
+| **`APK` vs `AAB`** | `.apk` giống file cài trực tiếp lúc dev; `.aab` là gói nộp Google Play để Google Play tự tách gói APK tối ưu theo cấu hình từng thiết bị + **AI Pack** |
+| **`R8 / ProGuard`** | Trình thu gọn và làm rối mã (shrink/obfuscate) bytecode Java/Kotlin ở bản release — nếu quên giữ tên JNI, bản release crash `UnsatisfiedLinkError` |
 | **`DirectByteBuffer` JNI** | Vùng nhớ C++ cấp ngoài JVM heap (giống buffer chia sẻ `ctypes` / `numpy`), tránh GC copy/pin |
-| **`lmkd` & `oom_score_adj`** | Tiến trình thu hồi RAM của Android: điểm ưu tiên `oom_score_adj` càng cao (app nền `>= 700`, foreground `~0`) càng bị thu hồi sớm |
+| **`lmkd` & `oom_score_adj`** | Daemon giải phóng RAM của Android: chỉ số `oom_score_adj` càng cao (app chạy nền `>= 700`, app đang mở `~0`) càng bị tắt (kill) trước để thu hồi RAM |
 
 ## 2. Bản đồ bộ nhớ 4 GB Android & 4 lỗi production kinh điển
 
 ```{mermaid}
 flowchart TB
-    RAM["Tổng RAM vật lý: 4 GB (Android phổ thông)"]
+    RAM["Tổng RAM vật lý: 4 GB (Android phổ thông 4 GB)"]
     RAM --> OS["OS Kernel · System UI · Camera · App nền<br/>(~2.9 GB)"]
-    RAM --> APP["Ngân sách an toàn của App (~1,126 MiB)"]
+    RAM --> APP["Ngân sách RAM an toàn của App (~1,126 MiB)"]
     APP --> JVM["JVM Heap (Kotlin/Compose)<br/>android:largeHeap CHỈ nới ô này!"]
-    APP --> ANON["Anonymous Dirty RSS<br/>KV-cache + scratch + malloc() weights<br/>(KHÔNG reclaim nhanh được)"]
-    APP --> MMAP["File-backed mmap() pages<br/>Weights .litertlm / .pte / .gguf<br/>(OS drop sạch khi thiếu RAM!)"]
+    APP --> ANON["Anonymous Dirty RSS<br/>KV-cache + scratch + malloc() weights<br/>(OS KHÔNG thể thu hồi nhanh)"]
+    APP --> MMAP["File-backed mmap() pages<br/>Weights .litertlm / .pte / .gguf<br/>(OS có thể giải phóng sạch khi thiếu RAM!)"]
 ```
 
-- **`RSS` vs `PSS`:** `RSS` là tổng trang RAM vật lý ánh xạ vào tiến trình; **`PSS`** (*Proportional Set Size*) chia đều phần thư viện dùng chung cho các app đang mở nên phản ánh chính xác mức chiếm RAM thực tế.
+- **`RSS` vs `PSS`:** `RSS` là tổng dung lượng các trang RAM vật lý đang được ánh xạ vào tiến trình; **`PSS`** (*Proportional Set Size*) chia đều phần thư viện dùng chung cho các app đang mở nên phản ánh chính xác mức chiếm RAM thực tế.
 - **Tại sao `android:largeHeap="true"` vô dụng cho SLM C++?** Nó chỉ nới giới hạn **JVM Heap**, hoàn toàn không tác động tới tensor C++ hay KV-cache nằm ở **Native RSS**.
-- **Bốn lỗi thường gặp nhất khi đưa model vào app thật:** (1) `ANR` vì load model trên Main Thread; (2) `lmkd` thu hồi tiến trình không để lại stacktrace Java; (3) Google Play từ chối `.aab` vì `.so` căn chỉnh `4 KB` thay vì **`16 KB`**; (4) rớt mạng giữa lúc tải ghi đè file đang `mmap()` gây **`SIGBUS`** (crash mức kernel mà `try/catch` Kotlin không bắt được!).
+- **Bốn lỗi thường gặp nhất khi đưa model vào app thật:** (1) `ANR` vì load model trên Main Thread; (2) `lmkd` tắt (kill) tiến trình không để lại stacktrace Java; (3) Google Play từ chối `.aab` vì `.so` căn chỉnh `4 KB` thay vì **`16 KB`**; (4) rớt mạng giữa lúc tải ghi đè file đang `mmap()` gây **`SIGBUS`** (crash tầng native do tín hiệu từ kernel, `try/catch` của Kotlin không thể bắt được!).
 
-## 3. Đọc trực tiếp mẫu mã Kotlin / C++20 / Gradle / ProGuard
+## 3. Đọc trực tiếp mã nguồn mẫu Kotlin / C++20 / Gradle / ProGuard
 
-Tất cả mã nguồn bên dưới nằm trong thư mục `android/` của repo và được kiểm toán tự động bởi **12 kiểm tra** trong `validate_android_skeleton()`.
+Tất cả mã nguồn bên dưới nằm trong thư mục `android/` của repo và được rà soát tự động qua **12 tiêu chí kiểm tra** trong `validate_android_skeleton()`.
 
 ::: {.panel-tabset}
 ### Kotlin ↔ JNI (`EdgeInferenceEngine.kt`)
@@ -97,12 +97,12 @@ fun register() {
     }
 }
 override fun onTrimMemory(level: Int) {
-    // KHÔNG unload ở TRIM_MEMORY_UI_HIDDEN (20) vì fired mỗi lần user tạm chuyển app!
+    // KHÔNG unload ở TRIM_MEMORY_UI_HIDDEN (20) vì callback này được gọi mỗi khi người dùng tạm chuyển sang app khác!
     if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
         onUnloadModelRequested()
         return
     }
-    // TRIM_MEMORY_RUNNING_CRITICAL (15) đã deprecated và ngừng phát trên Android 14+ (API 34+).
+    // TRIM_MEMORY_RUNNING_CRITICAL (15) đã ngừng khuyến nghị (deprecated) và không còn được hệ thống gửi xuống từ Android 14+ (API 34+).
     @Suppress("DEPRECATION")
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
         level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
@@ -130,23 +130,23 @@ implementation("com.google.android.play:ai-delivery:0.2.0-beta01")
 ```
 :::
 
-### Bổ sung thực chiến cấp production (ít tài liệu nhập môn nhắc tới)
+### Kinh nghiệm thực chiến cho môi trường production (thường bị bỏ qua ở tài liệu nhập môn)
 
 ::: {.callout-warning}
 ## Bốn bẫy Android 14/15+ dễ làm sập bản Release
 1. **Quên `proguard-rules.pro` khi bật R8:** Bản `debug` chạy tốt, nhưng bản `release` bị R8 đổi tên method `native` gây crash **`UnsatisfiedLinkError`** ngay khi khởi tạo engine.
 2. **Dùng `onnxruntime-android:1.20.0` cũ:** Gói `1.20.0` chứa `.so` căn chỉnh `4 KB` — bị Google Play từ chối cho app Android 15+. Luôn dùng **`>= 1.22` (khuyến nghị `1.32.0`)**.
 3. **Unload nhầm ở `TRIM_MEMORY_UI_HIDDEN (20)`:** Điều kiện sai `level >= TRIM_MEMORY_RUNNING_CRITICAL (15)` sẽ giải phóng toàn bộ model mỗi khi người dùng chỉ tạm chuyển qua ứng dụng khác!
-4. **Hardcode `#define PAGE_SIZE 4096` trong C/C++:** Luôn truy vấn động qua **`sysconf(_SC_PAGESIZE)`** lúc chạy.
+4. **Hardcode `#define PAGE_SIZE 4096` trong C/C++:** Luôn truy vấn động qua **`sysconf(_SC_PAGESIZE)`** tại thời điểm chạy (runtime).
 :::
 
 - **`AHardwareBuffer` zero-copy:** Với bài toán Camera2/Video → GPU/NPU, dùng `AHardwareBuffer` để truyền thẳng frame ảnh qua GPU/NPU mà không đọc ngược về CPU.
-- **Tải nền model 500 MB–1.5 GB:** Dùng **`WorkManager`** với ràng buộc `requiresStorageNotLow` và `setRequiredNetworkType(UNMETERED)` (hoặc cho phép user opt-in mạng di động) thay vì coroutine gắn vòng đời Activity; luôn ghi vào file tạm (`Files.createTempFile`), `fd.sync()`, kiểm chứng **`SHA-256`**, rồi mới `Files.move(..., ATOMIC_MOVE)` (có fallback khi FUSE không hỗ trợ).
-- **Quản lý `buildTypes`:** `release` chỉ ship **`arm64-v8a`** (bật R8 + `useLegacyPackaging = false`); `debug` mở thêm **`x86_64`** để lập trình viên chạy máy ảo PC Intel/AMD dễ dàng. *(Lưu ý: `onnxruntime-android:1.20.0` cũ dùng `.so` căn chỉnh `4 KB` — đã gây lỗi Google Play; luôn dùng **`1.32.0` (`>= 1.22`)**.)*
+- **Tải nền model 500 MB–1.5 GB:** Dùng **`WorkManager`** với ràng buộc `requiresStorageNotLow` và `setRequiredNetworkType(UNMETERED)` (hoặc cho phép người dùng opt-in mạng di động) thay vì coroutine gắn vòng đời Activity; luôn ghi vào file tạm (`Files.createTempFile`), `fd.sync()`, kiểm chứng **`SHA-256`**, rồi mới `Files.move(..., ATOMIC_MOVE)` (có fallback khi FUSE không hỗ trợ).
+- **Quản lý `buildTypes`:** `release` chỉ đóng gói **`arm64-v8a`** (bật R8 + `useLegacyPackaging = false`); `debug` mở thêm **`x86_64`** để lập trình viên chạy máy ảo PC Intel/AMD dễ dàng. *(Lưu ý: `onnxruntime-android:1.20.0` cũ dùng `.so` căn chỉnh `4 KB` — bị Google Play từ chối khi duyệt; luôn dùng **`1.32.0` (`>= 1.22`)**.)*
 
-## 4. Thực hành chạy thật: Ngân sách RAM, Chính sách nhiệt & 12-check Audit
+## 4. Thực hành: Ngân sách RAM, Chính sách nhiệt & Kiểm tra 12 tiêu chí
 
-**Để ý điều gì trước khi chạy:** So sánh `anon_rss_mib` và `total_pss_mib` khi bật/tắt `mmap` (giả định `weight_residency_ratio = 0.85` khi decode hoạt động liên tục chạm hầu hết các layer).
+**Điểm cần chú ý trước khi chạy:** So sánh `anon_rss_mib` và `total_pss_mib` khi bật/tắt `mmap` (giả định `weight_residency_ratio = 0.85` khi pha decode chạy liên tục và truy cập qua hầu hết các layer).
 
 ```{python}
 from edge_android.android_guard import (
@@ -187,9 +187,9 @@ for k, ok in audit["checks"].items():
     print(f"  [{'PASS' if ok else 'FAIL'}] {k}")
 ```
 
-**Rút ra gì?**
+**Kết quả rút ra:**
 - Trên máy **`android_low_4gb`**, `mmap=True` giữ **`anon_rss = 332.0 MiB`** và `PSS = 996.8 MiB (88.5%, WARN)`, còn `mmap=False` đẩy toàn bộ trọng số vào anonymous heap (`1,114.1 MiB`, **`98.9%, HIGH_OOM_RISK`**).
-- **Toàn bộ `12/12` kiểm tra** trên thư mục `android/` đều đạt (`PASS`), bao gồm cả R8 JNI keep rules, `onnxruntime-android:1.32.0`, `com.android.ai-pack`, `TRIM_MEMORY_BACKGROUND`, và `edge_cli_smoke.cpp`.
+- **Toàn bộ `12/12` tiêu chí kiểm tra** trên thư mục `android/` đều đạt (`PASS`), bao gồm cả R8 JNI keep rules, `onnxruntime-android:1.32.0`, `com.android.ai-pack`, `TRIM_MEMORY_BACKGROUND`, và `edge_cli_smoke.cpp`.
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -213,11 +213,11 @@ w = 0.36
 fig, ax = plt.subplots(figsize=(8.2, 4.2))
 ax.bar(x - w / 2, pss_mmap, width=w, label="mmap=True (residency 0.85)", color="#1b9e77")
 ax.bar(x + w / 2, pss_nommap, width=w, label="mmap=False (anon heap)", color="#d95f02")
-ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.8, label="Ngân sách an toàn (1,126 MiB)")
+ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.8, label="Ngân sách RAM an toàn (1,126 MiB)")
 ax.set_xticks(x)
 ax.set_xticklabels(models, rotation=12)
 ax.set_ylabel("Estimated Total PSS (MiB)")
-ax.set_title("Áp lực RAM trên Android Low 4 GB (INT4 g=64, KV FP16, S=2048)")
+ax.set_title("Áp lực RAM trên Android phổ thông 4 GB (INT4 g=64, KV FP16, S=2048)")
 ax.legend(fontsize=8.2)
 ax.grid(axis="y", alpha=0.25)
 fig.tight_layout()
@@ -228,26 +228,26 @@ plt.show()
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 06)
 1. **Không bao giờ chạy model trên Main Thread** và **không trông chờ JVM GC** dọn bộ nhớ C++.
 2. **Dùng `mmap()` + `TRIM_MEMORY_BACKGROUND`** (không unload khi `UI_HIDDEN`; tránh `RUNNING_CRITICAL` đã deprecated ở API 34+).
-3. **16 KB compliance trọn gói:** NDK r27+, `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `max-page-size=16384`, `useLegacyPackaging = false`, và **`onnxruntime-android >= 1.22` (`1.32.0`)**.
+3. **Đáp ứng trọn vẹn chuẩn 16 KB:** NDK r27+, `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `max-page-size=16384`, `useLegacyPackaging = false`, và **`onnxruntime-android >= 1.22` (`1.32.0`)**.
 4. **Luôn giữ `proguard-rules.pro` cho JNI** nếu bật R8 ở bản release.
 5. **Tải model an toàn:** temp file → `fd.sync()` → `SHA-256` → `ATOMIC_MOVE`.
 :::
 
 ## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
 
-1. **Chẩn đoán sự cố (Concept check):** App của bạn chạy tốt ở bản `debug` nhưng vừa xuất bản `release` (có bật R8) thì crash ngay lúc gọi `nativeCreateHandle` với lỗi `UnsatisfiedLinkError`. Nguyên nhân và cách sửa?
-2. **Sửa code thực hành (Hands-on tweak):** Trong chunk 4, thử đổi `weight_residency_ratio=0.95` cho `Qwen2.5-1.5B` trên máy `android_low_4gb`. Rủi ro `lmkd` chuyển từ `WARN` sang trạng thái nào?
-3. **Thiết kế đóng gói:** Bạn muốn phân phối `SmolLM2-1.7B` (`INT4 g=64`, `867.1 MiB`). Làm sao tận dụng **Play for On-Device AI (`com.android.ai-pack`)** để không ép người dùng máy `4 GB RAM` tải về mô hình quá khổ?
+1. **Chẩn đoán sự cố (Concept check):** App của bạn chạy tốt ở bản `debug` nhưng khi vừa đóng gói (build) bản `release` (có bật R8) thì crash ngay lúc gọi `nativeCreateHandle` với lỗi `UnsatisfiedLinkError`. Nguyên nhân và cách sửa?
+2. **Sửa code thực hành (Hands-on tweak):** Trong đoạn code ở Mục 4, thử đổi `weight_residency_ratio=0.95` cho `Qwen2.5-1.5B` trên máy `android_low_4gb`. Rủi ro `lmkd` chuyển từ `WARN` sang trạng thái nào?
+3. **Thiết kế đóng gói:** Bạn muốn phân phối `SmolLM2-1.7B` (`INT4 g=64`, `867.1 MiB`). Làm sao tận dụng **Play for On-Device AI (`com.android.ai-pack`)** để không ép người dùng máy `4 GB RAM` tải về mô hình vượt quá cấu hình máy?
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. R8 đã đổi tên hoặc loại bỏ method `native` trong `EdgeInferenceEngine`. Cách sửa: thêm `-keepclasseswithmembernames class * { native <methods>; }` trong `proguard-rules.pro` và kiểm thử lại bản release minify trước khi phát hành.
+1. R8 đã đổi tên hoặc loại bỏ method `native` trong `EdgeInferenceEngine`. Cách sửa: thêm `-keepclasseswithmembernames class * { native <methods>; }` trong `proguard-rules.pro` và kiểm thử lại bản release đã bật minify (R8) trước khi phát hành.
 2. Tại `residency=0.95`, `PSS = 332.0 + 0.95 × 782.1 = 1,075.0 MiB / 1,126 MiB (95.5%)` ⇒ chuyển thẳng sang **`HIGH_OOM_RISK`**.
-3. Dùng **device targeting** của Play AI Packs (`on-demand`, dưới ngưỡng `1.5 GB`/pack): giao `SmolLM2-360M` hoặc `Qwen2.5-0.5B` cho máy `4 GB RAM`, chỉ giao `1.7B` cho máy `>= 8 GB RAM`.
+3. Dùng **device targeting** của Play AI Packs (`on-demand`, dưới ngưỡng `1.5 GB`/pack): phân phối `SmolLM2-360M` hoặc `Qwen2.5-0.5B` cho máy `4 GB RAM`, chỉ phân phối bản `1.7B` cho máy `>= 8 GB RAM`.
 </details>
 
-**Bước tiếp theo:** Tiếp tục sang **[Module 07 — Benchmark, Hồi quy Chất lượng & Telemetry](07-benchmarking-quality-telemetry.qmd)** (hoặc mở **[Module 09](09-dev-workflow-and-emulators.qmd)** để chạy thật binary `edge_cli_smoke` trên Emulator 16 KB!).
+**Bước tiếp theo:** Tiếp tục sang **[Module 07 — Benchmark, Kiểm soát Suy giảm Chất lượng & Telemetry](07-benchmarking-quality-telemetry.qmd)** (hoặc mở **[Module 09](09-dev-workflow-and-emulators.qmd)** để chạy thật binary `edge_cli_smoke` trên Emulator 16 KB!).
 
 ## 6. Tài liệu tham khảo
 
