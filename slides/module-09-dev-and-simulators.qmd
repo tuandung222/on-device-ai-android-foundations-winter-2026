@@ -4,6 +4,7 @@ subtitle: "Module 09 · On-Device AI trên Android"
 format:
   revealjs:
     theme: simple
+    css: ../assets/slides.css
     slide-number: true
     transition: fade
     toc: false
@@ -22,10 +23,17 @@ format:
 ## 4 vòng lặp phát triển từ nhanh nhất đến thật nhất
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    L1["1. Host Python CI<br/>(~5s · 0 đồng)"] --> L2["2. NDK CLI + smoke<br/>(~30s · 0 đồng)"]
-    L2 --> L3["3. AVD 16 KB<br/>(~2 phút · 0 đồng)"]
-    L3 --> L4["4. Cloud Free Tier<br/>(Device Stream · QAI Hub · Test Lab)"]
+    L1["1. Host Python CI<br/>(~5s · 0 đồng)"]:::io --> L2["2. NDK CLI + smoke<br/>(~30s · 0 đồng)"]:::core
+    L2 --> L3["3. AVD 16 KB<br/>(~2 phút · 0 đồng)"]:::state
+    L3 --> L4["4. Cloud Free Tier<br/>(Device Stream · QAI Hub · Test Lab)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.6px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.6px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.6px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.6px,color:#4C1D95
 ```
 
 ::: {.notes}
@@ -37,22 +45,37 @@ flowchart LR
 ```{python}
 #| echo: false
 import matplotlib.pyplot as plt
-import numpy as np
+from matplotlib.patches import FancyBboxPatch
 from edge_android.dev_workflow import SIMULATOR_AND_FARM_CATALOG
+from edge_android.plotting import PALETTE, apply_publication_style
 
+apply_publication_style()
 caps = ["tests_ui_lifecycle", "tests_jni_ndk", "tests_16kb_page", "real_npu", "real_latency_valid"]
-cap_labels = ["UI/Lifecycle", "JNI/NDK", "16 KB Page", "Real NPU", "Valid ms/tok-s"]
+cap_labels = ["UI & Lifecycle", "JNI / NDK", "16 KB Page", "Real NPU", "Valid ms / tok-s"]
 env_labels = ["Host CI", "AVD 16 KB", "Device Stream", "QAI Hub", "Test Lab Spark"]
-mat = np.array([[1 if e[c] else 0 for c in caps] for e in SIMULATOR_AND_FARM_CATALOG], dtype=float)
-fig, ax = plt.subplots(figsize=(7.6, 3.6))
-ax.imshow(mat, cmap="YlGn", vmin=0, vmax=1.2, aspect="auto")
-ax.set_xticks(range(len(cap_labels)))
-ax.set_xticklabels(cap_labels, fontsize=9)
-ax.set_yticks(range(len(env_labels)))
-ax.set_yticklabels(env_labels, fontsize=9)
-for i in range(mat.shape[0]):
-    for j in range(mat.shape[1]):
-        ax.text(j, i, "YES" if mat[i, j] > 0.5 else "NO", ha="center", va="center", fontsize=8.8, fontweight="bold")
+fig, ax = plt.subplots(figsize=(8.2, 3.8))
+ax.set_facecolor("#FFFFFF")
+for i, env in enumerate(SIMULATOR_AND_FARM_CATALOG):
+    for j, c in enumerate(caps):
+        ok = bool(env[c])
+        face = "#DCFCE7" if ok else "#F1F5F9"
+        edge = "#059669" if ok else "#CBD5E1"
+        txt_col = "#065F46" if ok else "#64748B"
+        box = FancyBboxPatch((j + 0.08, len(env_labels) - 1 - i + 0.14), 0.84, 0.72,
+                             boxstyle="round,pad=0.02,rounding_size=0.14", facecolor=face, edgecolor=edge, lw=1.1)
+        ax.add_patch(box)
+        ax.text(j + 0.5, len(env_labels) - 1 - i + 0.5, "✓ Có" if ok else "—", ha="center", va="center",
+                fontsize=9.0, fontweight="bold" if ok else "normal", color=txt_col)
+ax.set_xlim(0, len(cap_labels))
+ax.set_ylim(0, len(env_labels))
+ax.set_xticks([j + 0.5 for j in range(len(cap_labels))])
+ax.set_xticklabels(cap_labels, fontsize=9.0, fontweight="bold", color=PALETTE["navy"])
+ax.xaxis.tick_top()
+ax.set_yticks([len(env_labels) - 1 - i + 0.5 for i in range(len(env_labels))])
+ax.set_yticklabels(env_labels, fontsize=9.0, fontweight="bold", color=PALETTE["slate"])
+for sp in ax.spines.values():
+    sp.set_visible(False)
+ax.tick_params(length=0)
 fig.tight_layout()
 plt.show()
 ```

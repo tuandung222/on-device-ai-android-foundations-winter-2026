@@ -17,6 +17,11 @@ subtitle: "Affine math, Asymmetric cross-terms, Group-wise INT4, Activation Outl
 
 ## 1. Trực giác trước công thức: Vì sao 1 outlier làm hỏng cả tensor?
 
+::: {.callout-important}
+## Tình huống thực tế khi nén SLM cho Android
+Một mô hình Transformer chạy `FP16` sinh tiếng Việt rất mạch lạc, nhưng ngay khi nén `W8A8` bằng min-max đơn giản thì đầu ra bắt đầu lặp từ vô nghĩa. Kiểm tra histogram kích hoạt ở lớp `down_proj` cho thấy `99.9%` giá trị nằm trong `[-1.5, 1.5]`, nhưng chỉ **2 kênh cố định** vọt lên tới `±28.0` — kéo giãn toàn bộ bước lượng tử hóa (`scale`) lên gần `20×`.
+:::
+
 ### 1.1 Ví dụ 4 con số dễ hiểu ngay
 
 Hãy lượng tử hóa vector nhỏ **`x = [-0.50, 0.00, 0.25, 1.00]`** xuống số nguyên `INT8` đối xứng (`[-127, 127]`):
@@ -72,12 +77,19 @@ $$
 ### 2.3 Khử Outliers & 4 Trường phái PTQ hiện đại
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    Q["Chiến lược Quantization cho Android"]
-    Q --> W8["W8A8 (INT8 / QDQ)<br/>Chuẩn cho Vision / Audio / NPU"]
-    Q --> W4["W4A16 / W4A8 (Group-wise g=64)<br/>Chuẩn cho SLM decode (memory-bound)"]
-    W8 --> SQ["SmoothQuant<br/>(chuyển bớt độ khó lượng tử hóa từ X sang W)"]
-    W4 --> ADV["GPTQ (bù sai số Hessian) · AWQ (bảo vệ 1% kênh trọng số quan trọng)<br/>SpinQuant (ma trận quay trực giao)"]
+    Q["Chiến lược Quantization cho Android"]:::io
+    Q --> W8["W8A8 (INT8 / Static QDQ)<br/>Chuẩn cho Vision · Audio · NPU"]:::core
+    Q --> W4["W4A16 / W4A8 (Group-wise g=64)<br/>Chuẩn cho SLM decode (memory-bound)"]:::state
+    W8 --> SQ["SmoothQuant (α = 0.5)<br/>Chuyển bớt độ khó từ X sang W"]:::accent
+    W4 --> ADV["GPTQ (Hessian) · AWQ (1% salient)<br/>SpinQuant (ma trận quay trực giao)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
 ```
 
 * **SmoothQuant (Xiao et al., 2023):** Với lớp tuyến tính $Y = X W^T$ ($W \in \mathbb{R}^{\text{out} \times \text{in}}$), biến đổi tương đương toán học:
@@ -158,7 +170,6 @@ for g in (32, 64, 128, 256):
 **Điểm cần chú ý trước khi chạy:** Ở `alpha = 0.0`, toàn bộ độ khó lượng tử hóa dồn lên activation có outlier (`×28`, `×24`). Quan sát đỉnh `SQNR` tại `alpha = 0.5`.
 
 ```{python}
-import matplotlib.pyplot as plt
 from edge_android.quantization import benchmark_smoothquant_w8a8
 
 sq_rows = benchmark_smoothquant_w8a8(seed=42)
@@ -166,24 +177,81 @@ print(f"{'alpha':>6} {'SQNR(dB)':>9} {'Cosine':>10} {'MSE':>11} {'MaxErr':>8}")
 print("-" * 48)
 for r in sq_rows:
     print(f"{r['alpha']:>6.2f} {r['sqnr_db']:>9.2f} {r['cosine_sim']:>10.6f} {r['mse']:>11.6f} {r['max_abs_err']:>8.4f}")
+```
 
-fig, ax = plt.subplots(figsize=(7.4, 3.9))
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ SmoothQuant & Group-wise INT4"
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+from edge_android.quantization import quantization_metrics, quantize_groupwise_int4
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.2))
+
 alphas = [r["alpha"] for r in sq_rows]
 sqnrs = [r["sqnr_db"] for r in sq_rows]
-ax.plot(alphas, sqnrs, marker="o", lw=2.2, color="#1b9e77")
 best = max(sq_rows, key=lambda r: r["sqnr_db"])
-ax.annotate(
-    f"Đỉnh alpha={best['alpha']:.1f}\n{best['sqnr_db']:.2f} dB (+{best['sqnr_db']-sq_rows[0]['sqnr_db']:.2f} dB)",
-    xy=(best["alpha"], best["sqnr_db"]),
-    xytext=(0.56, best["sqnr_db"] - 4.2),
-    fontsize=8.5,
-    arrowprops=dict(arrowstyle="->", color="#1b9e77"),
+ax1.plot(alphas, sqnrs, marker="o", lw=2.4, ms=6.2, color=PALETTE["teal"])
+ax1.fill_between(alphas, min(sqnrs) - 1.5, sqnrs, color=PALETTE["teal"], alpha=0.11)
+ax1.scatter([best["alpha"]], [best["sqnr_db"]], color=PALETTE["emerald"], s=95, edgecolor="#FFFFFF", lw=1.2, zorder=6)
+ax1.axvline(best["alpha"], color=PALETTE["emerald"], ls="--", lw=1.1, alpha=0.7)
+add_badge(
+    ax1,
+    f"Đỉnh α={best['alpha']:.1f}: {best['sqnr_db']:.2f} dB\n(+{best['sqnr_db']-sq_rows[0]['sqnr_db']:.2f} dB vs α=0)",
+    x=0.97,
+    y=0.93,
+    color=PALETTE["emerald"],
 )
-ax.set_xlabel("SmoothQuant alpha (0 = độ khó lượng tử hóa ở activation, 1 = đẩy hết sang trọng số)")
-ax.set_ylabel("SQNR (dB)")
-ax.set_title("Khôi phục độ chính xác W8A8 bằng SmoothQuant trên kênh outlier")
-ax.grid(True, alpha=0.25)
-fig.tight_layout()
+ax1.set_ylim(min(sqnrs) - 1.5, max(sqnrs) + 3.2)
+style_axes(
+    ax1,
+    title="SmoothQuant W8A8 trên kênh Outlier",
+    subtitle="α=0: độ khó ở activation · α=1: đẩy hết sang trọng số",
+    xlabel="SmoothQuant α",
+    ylabel="SQNR (dB)",
+)
+
+rng_q = np.random.default_rng(7)
+w_q = rng_q.normal(0.0, 0.1, size=(128, 256)).astype(np.float32)
+groups = [32, 64, 128, 256]
+bpws, g_sqnrs = [], []
+for g in groups:
+    _, _, deq, bpw = quantize_groupwise_int4(w_q, group_size=g)
+    bpws.append(bpw)
+    g_sqnrs.append(float(quantization_metrics(w_q, deq)["sqnr_db"]))
+
+ax2.plot(bpws, g_sqnrs, marker="s", lw=2.3, ms=7.0, color=PALETTE["blue"])
+label_cfg = {
+    32: (-0.015, 0.16, "right"),
+    64: (-0.014, 0.24, "right"),
+    128: (0.014, -0.28, "left"),
+    256: (0.014, -0.26, "left"),
+}
+for g, bx, sy in zip(groups, bpws, g_sqnrs, strict=True):
+    dx, dy, ha = label_cfg[g]
+    ax2.annotate(
+        f"g={g} ({bx:.2f} bpw, {sy:.1f} dB)",
+        xy=(bx, sy),
+        xytext=(bx + dx, sy + dy),
+        fontsize=7.5,
+        fontweight="bold" if g == 64 else "normal",
+        color=PALETTE["emerald"] if g == 64 else PALETTE["slate"],
+        ha=ha,
+    )
+ax2.scatter([bpws[1]], [g_sqnrs[1]], color=PALETTE["emerald"], s=110, edgecolor="#FFFFFF", lw=1.2, zorder=6)
+ax2.set_xlim(4.02, 4.58)
+ax2.set_ylim(min(g_sqnrs) - 0.65, max(g_sqnrs) + 0.75)
+add_badge(ax2, "Điểm cân bằng: g=64 (4.25 bpw)", x=0.97, y=0.12, color=PALETTE["emerald"], va="bottom")
+style_axes(
+    ax2,
+    title="Group-wise INT4: SQNR vs Effective BPW",
+    subtitle="Giảm group_size tăng SQNR nhưng tăng chi phí lưu scale FP16",
+    xlabel="Effective bits / weight (bpw)",
+    ylabel="SQNR (dB)",
+)
+fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 

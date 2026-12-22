@@ -1,0 +1,44 @@
+/* Clean Reveal.js slide polish + crisp Mermaid rendering */
+.reveal .mermaid,
+.reveal pre.mermaid {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 14px 12px;
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.06);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0.6em auto;
+}
+
+.reveal .mermaid svg {
+  max-width: 100% !important;
+  height: auto !important;
+  max-height: 430px !important;
+}
+
+.reveal .mermaid .cluster rect {
+  fill: #f8fafc !important;
+  stroke: #cbd5e1 !important;
+  stroke-width: 1.5px !important;
+  rx: 10px !important;
+  ry: 10px !important;
+}
+
+.reveal .mermaid .cluster-label span,
+.reveal .mermaid .cluster-label text {
+  color: #0f172a !important;
+  fill: #0f172a !important;
+  font-weight: 700 !important;
+}
+
+.reveal .mermaid .edgeLabel {
+  background-color: #ffffff !important;
+  color: #334155 !important;
+}
+
+.reveal img {
+  border-radius: 10px;
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.06);
+}

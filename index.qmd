@@ -13,17 +13,30 @@ Triển khai một mô hình nhỏ (vision/audio) hay Small Language Model (SLM,
 ## Lộ trình 3 giai đoạn từ Silicon đến Google Play
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    subgraph S1["Giai đoạn 1 · Hiểu phần cứng & Mô hình (Module 01 - 03)"]
-        M1["01 · Silicon & Roofline<br/>LPDDR · 2.5-5 W · Năng lượng"] --> M2["02 · Graph & Formats<br/>torch.export · Fusion · mmap"] --> M3["03 · Quantization<br/>INT32 · SmoothQuant · QDQ"]
+    subgraph S1["Giai đoạn 1 · Phần cứng, Đồ thị & Lượng tử hóa (Module 01–03)"]
+        direction LR
+        M1["01 · Silicon & Roofline<br/>LPDDR · 2.5–5 W · Năng lượng"]:::io --> M2["02 · Graph & Formats<br/>torch.export · Fusion · mmap"]:::core --> M3["03 · Quantization<br/>INT32 · SmoothQuant · QDQ"]:::core
     end
-    subgraph S2["Giai đoạn 2 · Runtime & SLM (Module 04 - 05)"]
-        M4["04 · Runtimes (2026)<br/>LiteRT-LM · ExecuTorch · ORT"] --> M5["05 · SLM Systems<br/>GQA/MQA · Ring KV · UTF-8"]
+    subgraph S2["Giai đoạn 2 · Runtime 2026 & Hệ thống SLM (Module 04–05)"]
+        direction LR
+        M4["04 · Runtimes (2026)<br/>LiteRT-LM · ExecuTorch · ORT"]:::state --> M5["05 · SLM Systems<br/>GQA/MQA · Ring KV · UTF-8"]:::state
     end
-    subgraph S3["Giai đoạn 3 · Android OS, Đo đạc & Phát hành (Module 06 - 09)"]
-        M6["06 · Android OS & NDK<br/>JNI · lmkd · 16 KB · AI Pack"] --> M7["07 · Đo đạc & Gate<br/>Cold/Warm · Thermal · Drift"] --> M8["08 · Capstone Bundle<br/>SHA-256 · Rollback · CI"] --> M9["09 · Dev & Giả lập<br/>AVD 16 KB · QAI Hub (0 đồng)"]
+    subgraph S3["Giai đoạn 3 · Android OS, Đo đạc & Phát hành (Module 06–09)"]
+        direction LR
+        M6["06 · Android OS & NDK<br/>JNI · lmkd · 16 KB · AI Pack"]:::accent --> M7["07 · Đo đạc & Gate<br/>Cold/Warm · Thermal · Drift"]:::accent --> M8["08 · Capstone Bundle<br/>SHA-256 · Rollback · CI"]:::accent --> M9["09 · Dev & Giả lập<br/>AVD 16 KB · QAI Hub (0 đồng)"]:::io
     end
     S1 --> S2 --> S3
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    style S1 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style S2 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style S3 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 ## 4 câu hỏi cốt lõi bạn sẽ tự tay trả lời được bằng code

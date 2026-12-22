@@ -13,7 +13,12 @@ subtitle: "SoC không đồng nhất (heterogeneous SoC), băng thông LPDDR, ch
 - Phân biệt rõ **tốc độ đỉnh ngắn hạn (burst)** và **thông lượng bền vững (sustained)** trong giới hạn công suất nhiệt `2.5–5.0 W` (thermal budget).
 :::
 
-## 1. Tại sao giảm FLOPs trên giấy vẫn chậm trên điện thoại?
+## 1. Tình huống thực tế: Tại sao giảm FLOPs trên giấy vẫn chậm trên điện thoại?
+
+::: {.callout-important}
+## Tình huống thực tế trên máy Android 6 GB
+Một đội ML thay model `1.5B` FP16 bằng kiến trúc cắt giảm `35%` FLOPs ở phần MLP, kỳ vọng tốc độ sinh chữ tăng tương ứng. Khi đo thật trên điện thoại tầm trung (`LPDDR5`, `30.8 GB/s` hiệu dụng), tốc độ decode chỉ tăng vỏn vẹn `~6%`, trong khi chỉ cần nén trọng số từ `FP16` xuống `INT4 g=64` (giữ nguyên FLOPs!) lại tăng tốc tới **`3.7×`**. Lý do nằm ở ba ràng buộc vật lý bên dưới.
+:::
 
 Nếu bạn quen tối ưu mô hình trên GPU server (như H100 với băng thông HBM ~3 TB/s và công suất hàng trăm Watt), phản xạ mặc định đầu tiên thường là *"cắt giảm FLOPs là tăng tốc độ"*. Trên điện thoại Android, ba ràng buộc vật lý buộc bạn phải suy nghĩ từ **bộ nhớ và năng lượng** trước:
 
@@ -31,12 +36,26 @@ Hãy hình dung **LPDDR là kho hồ sơ ở cuối hành lang**, **SRAM/VTCM l�
 ### 2.1 Ba khối xử lý trên một SoC Android
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    DRAM["Unified DRAM (LPDDR4X / 5 / 5X)<br/>25.6 - 68.0 GB/s lý thuyết (dùng chung toàn SoC)"]
-    DRAM -->|"Đọc/ghi năng lượng cao"| CPU["CPU Cluster (Armv9)<br/>NEON / i8mm / SME2 · Linh hoạt nhất"]
-    DRAM -->|"Bộ nhớ dùng chung"| GPU["Mobile GPU (Adreno / Mali)<br/>Tốt cho Prefill / FP16 song song"]
-    DRAM -->|"DMA tile transfer"| NPU["NPU / DSP (Hexagon / APU)<br/>SRAM/VTCM nhỏ · INT8 / W4A8 tiết kiệm điện"]
+    DRAM["Unified DRAM (LPDDR4X / 5 / 5X)<br/>25.6 – 68.0 GB/s lý thuyết · dùng chung toàn SoC"]:::state
+    subgraph COMPUTE["3 khối xử lý trên cùng một SoC Android"]
+        direction LR
+        CPU["CPU Cluster (Armv9)<br/>NEON / i8mm / SME2 · Linh hoạt nhất"]:::core
+        GPU["Mobile GPU (Adreno / Mali)<br/>Tốt cho Prefill / FP16 song song"]:::accent
+        NPU["NPU / DSP (Hexagon / APU)<br/>SRAM/VTCM 2–8 MB · INT8 / W4A8 tiết kiệm điện"]:::io
+    end
+    DRAM -->|"Đọc/ghi năng lượng cao (1,300–2,600 pJ)"| CPU
+    DRAM -->|"Bộ nhớ dùng chung"| GPU
+    DRAM -->|"DMA tile transfer"| NPU
     CPU -.->|"Overhead đồng bộ nếu chia cắt graph"| NPU
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    style COMPUTE fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 - **CPU (`Armv9`):** Xử lý mọi toán tử linh hoạt, điều phối luồng và tokenization. Các tập lệnh vector/ma trận như **NEON**, **`i8mm`** và **SME2** (tương tự Tensor Cores thu nhỏ ngay trong nhân CPU) giúp chạy rất tốt mô hình lượng tử hóa `W4/W8`. Lưu ý: máy tầm thấp/trung thường có cấu trúc **big.LITTLE** (nhân mạnh + nhân tiết kiệm điện), còn một số flagship mới chuyển sang cụm toàn nhân mạnh (**Prime + Performance**).
@@ -139,52 +158,102 @@ for name, spec in SMOL_MODEL_SPECS.items():
 **Điểm cần chú ý trước khi xem hình:** Hai vùng nền màu tách biệt rạch ròi **Memory-Bound** (bên trái đường nét đứt) và **Compute-Bound** (bên phải đường nét đứt). Các chấm tròn (Decode) nằm sát góc trái dưới; các hình tam giác (Prefill) nằm ở vùng đỉnh phẳng bên phải.
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Roofline & Trần tốc độ Decode"
 import matplotlib.pyplot as plt
 import numpy as np
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_android.roofline import estimate_roofline_metrics
 from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
-ai_grid = np.logspace(0.0, 3.6, 240)
-fig, ax = plt.subplots(figsize=(8.4, 4.7))
+apply_publication_style()
+ai_grid = np.logspace(0.0, 3.65, 260)
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.6), gridspec_kw={"width_ratios": [1.28, 1.0]})
 
-colors = {"android_low_4gb": "#d95f02", "android_mid_6gb": "#1b9e77", "android_flagship_12gb": "#7570b3"}
+dev_colors = {
+    "android_low_4gb": PALETTE["amber"],
+    "android_mid_6gb": PALETTE["teal"],
+    "android_flagship_12gb": PALETTE["violet"],
+}
 for dev_id, dev in DEVICE_PROFILES.items():
     roof = np.minimum(dev.peak_compute_tflops * 1e3, dev.effective_decode_bw_gbps * ai_grid)
-    ax.loglog(
+    ax1.loglog(
         ai_grid,
         roof,
-        color=colors[dev_id],
-        lw=2.1,
-        label=f"{dev.display_name} (BW_eff={dev.effective_decode_bw_gbps:.1f} GB/s)",
+        color=dev_colors[dev_id],
+        lw=2.3,
+        label=f"{dev.display_name} ({dev.effective_decode_bw_gbps:.1f} GB/s)",
     )
 
 mid_dev = DEVICE_PROFILES["android_mid_6gb"]
 eff_ridge_mid = (mid_dev.peak_compute_tflops * 1e3) / mid_dev.effective_decode_bw_gbps
-ax.axvline(eff_ridge_mid, color="#1b9e77", linestyle="--", alpha=0.65, lw=1.2)
-ax.axvspan(1.0, eff_ridge_mid, color="#fee0d2", alpha=0.18)
-ax.axvspan(eff_ridge_mid, 10**3.6, color="#e0f3db", alpha=0.18)
-ax.text(4.5, 1.3e4, "Memory-Bound\n(máy Mid)", fontsize=8.5, color="#8c2d04")
-ax.text(eff_ridge_mid * 1.15, 1.3e4, "Compute-Bound\n(máy Mid)", fontsize=8.5, color="#006d2c")
+ax1.axvline(eff_ridge_mid, color=PALETTE["teal"], ls="--", alpha=0.75, lw=1.25)
+ax1.axvspan(1.0, eff_ridge_mid, color="#FEF3C7", alpha=0.26)
+ax1.axvspan(eff_ridge_mid, 10**3.65, color="#DCFCE7", alpha=0.22)
 
-offsets = {"SmolLM2-135M": (0.85, 1.45), "Qwen2.5-0.5B": (1.18, 0.72), "Gemma-3-1B": (0.72, 0.62)}
+dec_x, dec_y, pre_x, pre_y = [], [], [], []
 for mname in ("SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B"):
     m = estimate_roofline_metrics(SMOL_MODEL_SPECS[mname], mid_dev, seq_len=512)
-    dec_perf = mid_dev.effective_decode_bw_gbps * float(m["decode_ai"])
-    pre_perf = min(mid_dev.peak_compute_tflops * 1e3, mid_dev.effective_decode_bw_gbps * float(m["prefill_ai"]))
-    ax.scatter([m["decode_ai"]], [dec_perf], marker="o", s=60, color="#222", zorder=5)
-    ax.scatter([m["prefill_ai"]], [pre_perf], marker="^", s=70, color="#e7298a", zorder=5)
-    dx, dy = offsets[mname]
-    ax.annotate(mname, (float(m["decode_ai"]), dec_perf), xytext=(float(m["decode_ai"]) * dx * 1.4, dec_perf * dy),
-                fontsize=7.6, color="#222", arrowprops=dict(arrowstyle="-", color="#888", lw=0.7))
+    dec_x.append(float(m["decode_ai"]))
+    dec_y.append(mid_dev.effective_decode_bw_gbps * float(m["decode_ai"]))
+    pre_x.append(float(m["prefill_ai"]))
+    pre_y.append(min(mid_dev.peak_compute_tflops * 1e3, mid_dev.effective_decode_bw_gbps * float(m["prefill_ai"])))
 
-ax.scatter([], [], marker="o", s=60, color="#222", label="Decode (B=1, INT4 g=64)")
-ax.scatter([], [], marker="^", s=70, color="#e7298a", label="Prefill (S=512, INT4 g=64)")
-ax.set_xlabel("Cường độ số học — Arithmetic Intensity (FLOPs / byte)")
-ax.set_ylabel("Thông lượng đạt được (GFLOPs / s)")
-ax.set_title("Mô hình Roofline cho 3 phân khúc Android SoC (effective BW)")
-ax.grid(True, which="both", alpha=0.22)
-ax.legend(fontsize=8.0, loc="lower right")
-fig.tight_layout()
+ax1.scatter(dec_x, dec_y, marker="o", s=64, color=PALETTE["navy"], edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Decode B=1 (AI ≈ 3.2–3.7)")
+ax1.scatter(pre_x, pre_y, marker="^", s=78, color=PALETTE["rose"], edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Prefill S=512 (AI > 1,360)")
+ax1.annotate(
+    "3 SLM Decode\n(Memory-Bound)",
+    xy=(float(np.mean(dec_x)), float(np.mean(dec_y))),
+    xytext=(2.0, 900.0),
+    fontsize=7.8,
+    fontweight="bold",
+    color=PALETTE["navy"],
+    arrowprops={"arrowstyle": "->", "color": PALETTE["slate"], "lw": 1.0},
+)
+ax1.annotate(
+    "3 SLM Prefill\n(chạm trần 8.0 TFLOPS)",
+    xy=(float(np.mean(pre_x)), float(np.mean(pre_y))),
+    xytext=(240.0, 2.2e3),
+    fontsize=7.8,
+    fontweight="bold",
+    color=PALETTE["rose"],
+    arrowprops={"arrowstyle": "->", "color": PALETTE["rose"], "lw": 1.0},
+)
+add_badge(ax1, "Memory-Bound\n(máy Mid)", x=0.03, y=0.95, color=PALETTE["amber"], ha="left")
+add_badge(ax1, "Compute-Bound\n(máy Mid)", x=0.97, y=0.95, color=PALETTE["emerald"], ha="right")
+ax1.set_xlim(1.0, 4500)
+ax1.set_ylim(20, 2.4e5)
+style_axes(
+    ax1,
+    title="Mô hình Roofline (Effective BW)",
+    subtitle="Decode bị chặn bởi LPDDR; Prefill bị chặn bởi đỉnh tính toán",
+    xlabel="Arithmetic Intensity (FLOPs / byte)",
+    ylabel="Thông lượng đạt được (GFLOPs / s)",
+)
+ax1.legend(fontsize=7.3, loc="lower right")
+
+models_bar = ["SmolLM2-1.7B", "Qwen2.5-1.5B", "Gemma-3-1B", "Qwen2.5-0.5B", "SmolLM2-360M"]
+y_pos = np.arange(len(models_bar))
+h = 0.25
+for offset, (dev_id, lbl) in zip((-h, 0.0, h), [("android_low_4gb", "Low 4 GB"), ("android_mid_6gb", "Mid 6 GB"), ("android_flagship_12gb", "Flagship 12 GB")], strict=True):
+    vals = [estimate_roofline_metrics(SMOL_MODEL_SPECS[m], DEVICE_PROFILES[dev_id], seq_len=512)["decode_tps_ceiling"] for m in models_bar]
+    bars = ax2.barh(y_pos + offset, vals, height=h, color=dev_colors[dev_id], label=lbl, alpha=0.92)
+    if dev_id in ("android_low_4gb", "android_flagship_12gb"):
+        for bar, val in zip(bars, vals, strict=True):
+            ax2.text(val + 3.5, bar.get_y() + bar.get_height() / 2, f"{val:.0f}", va="center", ha="left", fontsize=7.2, color=PALETTE["slate"])
+
+ax2.set_yticks(y_pos)
+ax2.set_yticklabels(models_bar, fontsize=8.3, fontweight="bold")
+ax2.set_xlim(0, 295)
+style_axes(
+    ax2,
+    title="Trần lý thuyết Decode (INT4 g=64)",
+    subtitle="seq_len=512 · KV FP16 · chưa trừ overhead OS & hạ xung nhiệt",
+    xlabel="Trần tốc độ lý thuyết (tok / s)",
+    grid_axis="x",
+)
+ax2.legend(fontsize=7.6, loc="lower right")
+fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 

@@ -4,6 +4,7 @@ subtitle: "Module 03 & 04 · On-Device AI trên Android"
 format:
   revealjs:
     theme: simple
+    css: ../assets/slides.css
     slide-number: true
     transition: fade
     toc: false
@@ -43,18 +44,21 @@ $$
 ```{python}
 #| echo: false
 import matplotlib.pyplot as plt
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_android.quantization import benchmark_smoothquant_w8a8
 
+apply_publication_style()
 rows = benchmark_smoothquant_w8a8(seed=42)
-fig, ax = plt.subplots(figsize=(7.6, 3.8))
-ax.plot([r["alpha"] for r in rows], [r["sqnr_db"] for r in rows], marker="o", lw=2.4, color="#1b9e77")
+alphas = [r["alpha"] for r in rows]
+sqnrs = [r["sqnr_db"] for r in rows]
 best = max(rows, key=lambda r: r["sqnr_db"])
-ax.annotate(f"Đỉnh alpha=0.5\n{best['sqnr_db']:.2f} dB (+{best['sqnr_db']-rows[0]['sqnr_db']:.2f} dB)",
-            xy=(0.5, best["sqnr_db"]), xytext=(0.57, best["sqnr_db"] - 4.0),
-            fontsize=8.8, arrowprops=dict(arrowstyle="->", color="#1b9e77"))
-ax.set_xlabel("alpha (0 = độ khó lượng tử hóa ở activation, 1 = đẩy hết sang trọng số)")
-ax.set_ylabel("SQNR (dB)")
-ax.grid(True, alpha=0.25)
+fig, ax = plt.subplots(figsize=(8.0, 3.9))
+ax.plot(alphas, sqnrs, marker="o", lw=2.4, ms=6.5, color=PALETTE["teal"])
+ax.fill_between(alphas, min(sqnrs) - 1.5, sqnrs, color=PALETTE["teal"], alpha=0.10)
+ax.scatter([best["alpha"]], [best["sqnr_db"]], color=PALETTE["emerald"], s=95, edgecolor="#FFFFFF", lw=1.2, zorder=6)
+add_badge(ax, f"Đỉnh α=0.5: {best['sqnr_db']:.2f} dB (+{best['sqnr_db']-rows[0]['sqnr_db']:.2f} dB)", x=0.97, y=0.92, color=PALETTE["emerald"])
+ax.set_ylim(min(sqnrs) - 1.5, max(sqnrs) + 2.8)
+style_axes(ax, xlabel="alpha (0 = độ khó ở activation, 1 = đẩy hết sang trọng số)", ylabel="SQNR (dB)")
 fig.tight_layout()
 plt.show()
 ```
@@ -92,13 +96,20 @@ plt.show()
 ## Sơ đồ chọn 5 Runtime (2026)
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '14px'}}}%%
 flowchart LR
-    M["Model"] --> SLM{"SLM?"}
-    SLM -->|"Không cần custom"| AIC["AICore (0 MB)"]
-    SLM -->|"JSON + NPU/GPU"| LTLM["LiteRT-LM (.litertlm)"]
-    SLM -->|"PyTorch / QNN"| ET["ExecuTorch 1.0 (.pte)"]
-    SLM -->|"CPU/Vulkan gọn"| LCPP["llama.cpp (.gguf)"]
-    M -->|"Vision / Audio"| ORT["ORT / LiteRT"]
+    M["Model Android"]:::io --> SLM{"SLM?"}:::state
+    SLM -->|"Không cần custom"| AIC["AICore<br/>(Gemini Nano · 0 MB)"]:::io
+    SLM -->|"JSON + NPU/GPU"| LTLM["LiteRT-LM<br/>(.litertlm · google())"]:::core
+    SLM -->|"PyTorch / QNN"| ET["ExecuTorch 1.0<br/>(.pte · KleidiAI)"]:::core
+    SLM -->|"CPU/Vulkan gọn"| LCPP["llama.cpp<br/>(.gguf · NEON)"]:::accent
+    M -->|"Vision / Audio"| ORT["ORT / LiteRT<br/>(.onnx / .tflite)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.6px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.6px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.6px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.6px,color:#4C1D95
 ```
 
 ::: {.notes}
@@ -115,8 +126,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from edge_android.graph_export import build_mobile_conv_onnx
+from edge_android.plotting import PALETTE, apply_publication_style, style_axes
 from edge_android.runtimes import benchmark_ort_thread_scaling
 
+apply_publication_style()
 rng = np.random.default_rng(7)
 inp = rng.normal(0.0, 1.0, (1, 3, 32, 32)).astype(np.float32)
 with tempfile.TemporaryDirectory() as tmp:
@@ -124,15 +137,13 @@ with tempfile.TemporaryDirectory() as tmp:
     on = benchmark_ort_thread_scaling(p, inp, (1, 2, 4, 8), True)
     off = benchmark_ort_thread_scaling(p, inp, (1, 2, 4, 8), False)
 ts = [int(r["threads"]) for r in on]
-fig, ax = plt.subplots(figsize=(7.6, 3.8))
-ax.plot(ts, [r["median_ms"] for r in on], marker="o", lw=2.0, color="#1b9e77", label="Arena ON (median)")
-ax.plot(ts, [r["p95_ms"] for r in on], marker="^", linestyle="--", color="#1b9e77", label="Arena ON (p95)")
-ax.plot(ts, [r["median_ms"] for r in off], marker="s", lw=2.0, color="#d95f02", label="Arena OFF (median)")
+fig, ax = plt.subplots(figsize=(8.0, 3.9))
+ax.plot(ts, [r["median_ms"] for r in on], marker="o", lw=2.3, color=PALETTE["teal"], label="Arena ON (median)")
+ax.plot(ts, [r["p95_ms"] for r in on], marker="^", lw=1.6, ls="--", color=PALETTE["teal"], alpha=0.8, label="Arena ON (p95)")
+ax.plot(ts, [r["median_ms"] for r in off], marker="s", lw=2.3, color=PALETTE["amber"], label="Arena OFF (median)")
 ax.set_xticks(ts)
-ax.set_xlabel("intra_op_num_threads")
-ax.set_ylabel("Latency (ms, CPU host)")
-ax.legend(fontsize=8.2)
-ax.grid(True, alpha=0.25)
+style_axes(ax, xlabel="intra_op_num_threads", ylabel="Latency (ms, CPU host)")
+ax.legend(fontsize=8.2, loc="upper left")
 fig.tight_layout()
 plt.show()
 ```

@@ -20,10 +20,17 @@ subtitle: "Setup macOS/Linux/Windows, chạy thật edge_cli_smoke trên AVD 16 
 Ngược lại, **tuyệt đối không tin con số `ms` hoặc `tok/s` đo trên Emulator**, vì Emulator dùng CPU/GPU máy tính (băng thông RAM lớn hơn điện thoại nhiều lần) và không có Hexagon/APU NPU thật.
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    L1["Tầng 1 · ~5 giây (0 đồng)<br/>Host CPU / Python CI<br/>Export · Quant · Parity · Gate"] --> L2["Tầng 2 · ~30 giây (0 đồng)<br/>NDK Cross-Compile CLI<br/>edge_cli_smoke + readelf -lW"]
-    L2 --> L3["Tầng 3 · ~2 phút (0 đồng)<br/>Android Emulator (AVD 16 KB)<br/>UI · JNI · onTrimMemory · Thermal sim"]
-    L3 --> L4["Tầng 4 · Free Cloud Quota (0 đồng)<br/>Device Streaming (~30 phút/tháng)<br/>QAI Hub (Hexagon NPU)<br/>Test Lab (5 máy thật/ngày)"]
+    L1["Tầng 1 · ~5 giây (0 đồng)<br/>Host CPU / Python CI<br/>Export · Quant · Parity · Gate"]:::io --> L2["Tầng 2 · ~30 giây (0 đồng)<br/>NDK Cross-Compile CLI<br/>edge_cli_smoke + readelf -lW"]:::core
+    L2 --> L3["Tầng 3 · ~2 phút (0 đồng)<br/>Android Emulator (AVD 16 KB)<br/>UI · JNI · onTrimMemory · Thermal"]:::state
+    L3 --> L4["Tầng 4 · Free Cloud Quota (0 đồng)<br/>Device Streaming (~30 phút/tháng)<br/>QAI Hub (Hexagon) · Test Lab (5 máy/ngày)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
 ```
 
 ## 2. Cài đặt môi trường từ số 0 (macOS · Linux · Windows)
@@ -187,12 +194,7 @@ for goal in (
 ```
 
 ```{python}
-import matplotlib.pyplot as plt
-import numpy as np
-from edge_android.dev_workflow import (
-    SIMULATOR_AND_FARM_CATALOG,
-    check_elf_load_alignment_text,
-)
+from edge_android.dev_workflow import check_elf_load_alignment_text
 
 # 1. Single-line readelf -lW (4 KB fail vs 16 KB pass)
 sample_1line_4k = (
@@ -218,22 +220,69 @@ for label, text in [
 ]:
     res = check_elf_load_alignment_text(text)
     print(f"{label:<26} {'PASS' if res['compliant'] else 'FAIL':<7} {res['min_align']:>8} B  {res['load_segments']}")
+```
 
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ ma trận 5 môi trường phát triển miễn phí"
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+from edge_android.dev_workflow import SIMULATOR_AND_FARM_CATALOG
+from edge_android.plotting import PALETTE, apply_publication_style
+
+apply_publication_style()
 caps = ["tests_ui_lifecycle", "tests_jni_ndk", "tests_16kb_page", "real_npu", "real_latency_valid"]
-cap_labels = ["UI & Lifecycle", "JNI / NDK", "16 KB Page", "Real NPU", "Valid ms / tok/s"]
-env_labels = ["Host CI", "AVD 16 KB", "Device Stream", "QAI Hub", "Test Lab Spark"]
-mat = np.array([[1 if e[c] else 0 for c in caps] for e in SIMULATOR_AND_FARM_CATALOG], dtype=float)
+cap_labels = ["UI & Lifecycle", "JNI / NDK", "16 KB Page", "Real NPU", "Valid ms / tok-s"]
+env_labels = ["Host CI\n(0đ · ~5s)", "AVD 16 KB\n(0đ · local)", "Device Stream\n(~30p/tháng)", "QAI Hub\n(dev tier)", "Test Lab Spark\n(5 máy/ngày)"]
 
-fig, ax = plt.subplots(figsize=(7.6, 3.6))
-ax.imshow(mat, cmap="YlGn", vmin=0, vmax=1.2, aspect="auto")
-ax.set_xticks(range(len(cap_labels)))
-ax.set_xticklabels(cap_labels, fontsize=9)
-ax.set_yticks(range(len(env_labels)))
-ax.set_yticklabels(env_labels, fontsize=9)
-for i in range(mat.shape[0]):
-    for j in range(mat.shape[1]):
-        ax.text(j, i, "YES" if mat[i, j] > 0.5 else "NO", ha="center", va="center", fontsize=8.5, fontweight="bold")
-ax.set_title("Phạm vi kiểm thử thực tế của 5 môi trường miễn phí")
+fig, ax = plt.subplots(figsize=(9.6, 4.2))
+ax.set_facecolor("#FFFFFF")
+for i, env in enumerate(SIMULATOR_AND_FARM_CATALOG):
+    y_idx = len(env_labels) - 1 - i
+    for j, c in enumerate(caps):
+        ok = bool(env[c])
+        face = "#DCFCE7" if ok else "#F1F5F9"
+        edge = "#059669" if ok else "#CBD5E1"
+        tcol = "#065F46" if ok else "#64748B"
+        box = FancyBboxPatch(
+            (j + 0.07, y_idx + 0.14),
+            0.86,
+            0.72,
+            boxstyle="round,pad=0.02,rounding_size=0.14",
+            facecolor=face,
+            edgecolor=edge,
+            lw=1.15,
+        )
+        ax.add_patch(box)
+        ax.text(
+            j + 0.5,
+            y_idx + 0.5,
+            "✓ Có" if ok else "—",
+            ha="center",
+            va="center",
+            fontsize=8.9,
+            fontweight="bold" if ok else "normal",
+            color=tcol,
+        )
+
+ax.set_xlim(0, len(cap_labels))
+ax.set_ylim(0, len(env_labels))
+ax.set_xticks([j + 0.5 for j in range(len(cap_labels))])
+ax.set_xticklabels(cap_labels, fontsize=8.8, fontweight="bold", color=PALETTE["navy"])
+ax.xaxis.tick_top()
+ax.set_yticks([len(env_labels) - 1 - i + 0.5 for i in range(len(env_labels))])
+ax.set_yticklabels(env_labels, fontsize=8.4, fontweight="bold", color=PALETTE["slate"])
+for sp in ax.spines.values():
+    sp.set_visible(False)
+ax.tick_params(length=0)
+ax.set_title(
+    "Phạm vi kiểm thử thực tế của 5 môi trường phát triển miễn phí (0 đồng)",
+    loc="left",
+    fontsize=10.5,
+    fontweight="bold",
+    color=PALETTE["navy"],
+    pad=24,
+)
 fig.tight_layout()
 plt.show()
 ```

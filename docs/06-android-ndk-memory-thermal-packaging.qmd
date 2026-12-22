@@ -31,14 +31,31 @@ Nếu bạn chưa từng mở Android Studio hay viết Kotlin/C++, chỉ cần 
 
 ## 2. Bản đồ bộ nhớ 4 GB Android & 4 lỗi production kinh điển
 
+::: {.callout-important}
+## Tình huống thực tế: Crash không để lại Java stacktrace trên máy 4 GB
+Ứng dụng chạy mượt trên Pixel 12 GB trong phòng lab, nhưng khi phát hành ra nhóm người dùng máy 4 GB, người dùng phản ánh app "tự khởi động lại về màn hình chính" mỗi khi chuyển sang Chrome rồi quay lại. Kiểm tra `adb logcat` không có ngoại lệ Java — chỉ có dòng `lowmemorykiller: Kill 'dev.tuandung222.edgeai'` do trọng số `malloc()` + KV-cache đẩy **Anonymous Dirty RSS** vượt quá ngưỡng an toàn.
+:::
+
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    RAM["Tổng RAM vật lý: 4 GB (Android phổ thông 4 GB)"]
-    RAM --> OS["OS Kernel · System UI · Camera · App nền<br/>(~2.9 GB)"]
-    RAM --> APP["Ngân sách RAM an toàn của App (~1,126 MiB)"]
-    APP --> JVM["JVM Heap (Kotlin/Compose)<br/>android:largeHeap CHỈ nới ô này!"]
-    APP --> ANON["Anonymous Dirty RSS<br/>KV-cache + scratch + malloc() weights<br/>(OS KHÔNG thể thu hồi nhanh)"]
-    APP --> MMAP["File-backed mmap() pages<br/>Weights .litertlm / .pte / .gguf<br/>(OS có thể giải phóng sạch khi thiếu RAM!)"]
+    RAM["Tổng RAM vật lý: 4 GB (Android phổ thông 4 GB)"]:::state
+    RAM --> OS["OS Kernel · System UI · Camera · App nền<br/>(~2.9 GB)"]:::danger
+    RAM --> APP["Ngân sách RAM an toàn của App (~1,126 MiB)"]:::io
+    subgraph APPBOX["Phân vùng bộ nhớ trong tiến trình Android App"]
+        direction LR
+        JVM["JVM Heap (Kotlin/Compose)<br/>android:largeHeap CHỈ nới ô này!"]:::core
+        ANON["Anonymous Dirty RSS<br/>KV-cache + scratch + malloc() weights<br/>(OS KHÔNG thể thu hồi nhanh)"]:::danger
+        MMAP["File-backed mmap() pages<br/>Weights .litertlm / .pte / .gguf<br/>(OS giải phóng sạch khi thiếu RAM!)"]:::io
+    end
+    APP --> APPBOX
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
+    style APPBOX fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 - **`RSS` vs `PSS`:** `RSS` là tổng dung lượng các trang RAM vật lý đang được ánh xạ vào tiến trình; **`PSS`** (*Proportional Set Size*) chia đều phần thư viện dùng chung cho các app đang mở nên phản ánh chính xác mức chiếm RAM thực tế.
@@ -192,11 +209,15 @@ for k, ok in audit["checks"].items():
 - **Toàn bộ `12/12` tiêu chí kiểm tra** trên thư mục `android/` đều đạt (`PASS`), bao gồm cả R8 JNI keep rules, `onnxruntime-android:1.32.0`, `com.android.ai-pack`, `TRIM_MEMORY_BACKGROUND`, và `edge_cli_smoke.cpp`.
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Áp lực RAM (mmap vs anon) & Chính sách 5 mức nhiệt"
 import matplotlib.pyplot as plt
 import numpy as np
-from edge_android.android_guard import evaluate_android_memory_budget
+from edge_android.android_guard import decide_thermal_action, evaluate_android_memory_budget
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
+apply_publication_style()
 models = ["SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B", "Qwen2.5-1.5B", "SmolLM2-1.7B"]
 dev = DEVICE_PROFILES["android_low_4gb"]
 pss_mmap = [
@@ -208,19 +229,54 @@ pss_nommap = [
     for m in models
 ]
 
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.4), gridspec_kw={"width_ratios": [1.3, 1.0]})
+
 x = np.arange(len(models))
 w = 0.36
-fig, ax = plt.subplots(figsize=(8.2, 4.2))
-ax.bar(x - w / 2, pss_mmap, width=w, label="mmap=True (residency 0.85)", color="#1b9e77")
-ax.bar(x + w / 2, pss_nommap, width=w, label="mmap=False (anon heap)", color="#d95f02")
-ax.axhline(dev.app_safe_budget_mib, color="#b2182b", linestyle="--", lw=1.8, label="Ngân sách RAM an toàn (1,126 MiB)")
-ax.set_xticks(x)
-ax.set_xticklabels(models, rotation=12)
-ax.set_ylabel("Estimated Total PSS (MiB)")
-ax.set_title("Áp lực RAM trên Android phổ thông 4 GB (INT4 g=64, KV FP16, S=2048)")
-ax.legend(fontsize=8.2)
-ax.grid(axis="y", alpha=0.25)
-fig.tight_layout()
+b1 = ax1.bar(x - w / 2, pss_mmap, width=w, label="mmap=True (residency 0.85)", color=PALETTE["teal"])
+b2 = ax1.bar(x + w / 2, pss_nommap, width=w, label="mmap=False (anon heap)", color=PALETTE["amber"])
+for bars in (b1, b2):
+    for bar in bars:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 18, f"{h:.0f}", ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=PALETTE["navy"])
+ax1.axhline(dev.app_safe_budget_mib, color=PALETTE["rose"], ls="--", lw=1.6, label="Ngân sách RAM an toàn (1,126 MiB)")
+ax1.set_xticks(x)
+ax1.set_xticklabels(models, rotation=10, fontsize=8.1)
+ax1.set_ylim(0, max(pss_nommap) * 1.16)
+style_axes(
+    ax1,
+    title="Áp lực RAM trên Android 4 GB (S=2048)",
+    subtitle="INT4 g=64 · KV FP16 · mmap() giảm áp lực anonymous dirty RSS",
+    ylabel="Estimated Total PSS (MiB)",
+    grid_axis="y",
+)
+ax1.legend(fontsize=7.6, loc="upper left")
+
+levels = [0, 1, 2, 3, 4]
+acts = [decide_thermal_action(lv) for lv in levels]
+names = [a["status_name"] for a in acts]
+threads_t = [int(a["max_threads"]) for a in acts]
+tokens_t = [int(a["max_new_tokens"]) for a in acts]
+tx = np.arange(len(levels))
+
+ax2.step(tx, tokens_t, where="mid", lw=2.4, color=PALETTE["blue"], label="max_new_tokens")
+ax2.scatter(tx, tokens_t, color=PALETTE["blue"], s=58, zorder=5)
+for xi, tok, thr in zip(tx, tokens_t, threads_t, strict=True):
+    ax2.text(xi, tok + 14, f"{tok} tok\n({thr}T)", ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=PALETTE["navy"])
+ax2.set_xticks(tx)
+ax2.set_xticklabels(names, fontsize=8.0, fontweight="bold")
+ax2.set_ylim(-15, 320)
+ax2.axvspan(2.5, 4.4, color="#FFF1F2", alpha=0.55)
+add_badge(ax2, "SEVERE/CRITICAL:\nChuyển Cloud / Unload", x=0.97, y=0.93, color=PALETTE["rose"])
+style_axes(
+    ax2,
+    title="Chính sách hạ tải 5 mức nhiệt Android",
+    subtitle="PowerManager.THERMAL_STATUS → số luồng & độ dài sinh tối đa",
+    xlabel="THERMAL_STATUS",
+    ylabel="max_new_tokens",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 

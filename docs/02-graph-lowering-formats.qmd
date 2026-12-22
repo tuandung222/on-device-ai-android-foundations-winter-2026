@@ -24,11 +24,18 @@ subtitle: "torch.export, ONNX IR, Conv+BN fusion, Static Memory Planning, Layout
 ## 2. Bản chất kỹ thuật: Lowering Pipeline, Fusion & Bộ nhớ tĩnh
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    PT["PyTorch Model<br/>(eager dynamic)"] -->|"torch.export<br/>(+ Dim nếu cần)"| IR["Inference IR tĩnh<br/>(ONNX / StableHLO / Edge IR)"]
-    IR -->|"Constant folding,<br/>Conv+BN fusion, layout"| OPT["Optimized Graph<br/>(Ít node, ít DRAM traffic)"]
-    OPT -->|"Partitioner<br/>(XNNPACK / QNN / LiteRT)"| PART["Subgraph Partitions<br/>(Các cụm NPU + fallback CPU)"]
-    PART -->|"Serialize + align"| BIN["Binary Artifact<br/>(.onnx / .tflite / .pte / .gguf)"]
+    PT["1. PyTorch Model<br/>(Eager dynamic)"]:::io -->|"torch.export<br/>(+ Dim / bucket)"| IR["2. Inference IR tĩnh<br/>(ONNX / Edge IR)"]:::core
+    IR -->|"Constant folding,<br/>Conv+BN fusion, layout"| OPT["3. Optimized Graph<br/>(Ít node · ít DRAM)"]:::core
+    OPT -->|"Partitioner<br/>(XNNPACK / QNN / LiteRT)"| PART["4. Subgraph Partitions<br/>(Cụm NPU + fallback CPU)"]:::state
+    PART -->|"Serialize +<br/>16 KB align"| BIN["5. Binary Artifact<br/>(.onnx / .tflite / .pte / .gguf)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
 ```
 
 ### 2.1 `torch.export` & Dynamic Shapes (`Dim`)
@@ -162,11 +169,15 @@ for page_sz in (4096, 16384):
 - Với cùng một section `100,000 B`, trang `16 KB` tạo phần đệm căn chỉnh trống **`14,688 B` (`12.81%`)** so với **`2,400 B` (`2.34%`)** trên trang `4 KB` — cần nhớ khi thiết kế offset cho file nhị phân lớn.
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Phân mảnh NPU↔CPU & Căn chỉnh mmap"
 import matplotlib.pyplot as plt
-from edge_android.graph_export import simulate_partition_fragmentation
+import numpy as np
+from edge_android.graph_export import compute_mmap_page_alignment, simulate_partition_fragmentation
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 
+apply_publication_style()
 counts = [0, 1, 2, 3, 4, 6, 8, 12]
-labels = [str(c) for c in counts]
 transfer_ms, sync_ms = [], []
 for c in counts:
     fbs = list(range(1, 24, max(1, 24 // c)))[:c] if c > 0 else []
@@ -174,22 +185,54 @@ for c in counts:
     transfer_ms.append(float(res["transfer_ms"]))
     sync_ms.append(float(res["sync_ms"]))
 
-x = list(range(len(counts)))
-fig, ax = plt.subplots(figsize=(7.6, 4.0))
-ax.bar(x, transfer_ms, label="Transfer (DMA / LPDDR)", color="#2b8cbe")
-ax.bar(x, sync_ms, bottom=transfer_ms, label="Barrier sync (120 us/transition)", color="#de2d26")
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.3), gridspec_kw={"width_ratios": [1.35, 1.0]})
+
+x = np.arange(len(counts))
+ax1.bar(x, transfer_ms, width=0.62, label="Transfer (DMA / LPDDR)", color=PALETTE["blue"])
+ax1.bar(x, sync_ms, width=0.62, bottom=transfer_ms, label="Barrier sync (120 µs/trans)", color=PALETTE["rose"])
 for xi, tr, sy in zip(x, transfer_ms, sync_ms, strict=True):
     tot = tr + sy
-    ax.text(xi, tot + 0.08, f"{tot:.2f}", ha="center", va="bottom", fontsize=8)
-ax.axhline(5.0, color="#444", linestyle="--", lw=1.1, label="Tham chiếu: model latency 5.0 ms")
-ax.set_xticks(x)
-ax.set_xticklabels(labels)
-ax.set_xlabel("Số layer bị đẩy về CPU (đặt xen kẽ trong mạng 24 layer)")
-ax.set_ylabel("Overhead cộng thêm (ms)")
-ax.set_title("Chi phí ẩn của NPU <-> CPU Fallback Ping-Pong")
-ax.legend(fontsize=8.2)
-ax.grid(axis="y", alpha=0.25)
-fig.tight_layout()
+    ax1.text(xi, tot + 0.10, f"{tot:.2f}", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=PALETTE["navy"])
+ax1.axhline(5.0, color=PALETTE["slate"], ls="--", lw=1.3, label="Tham chiếu: model latency 5.0 ms")
+ax1.set_xticks(x)
+ax1.set_xticklabels([str(c) for c in counts])
+ax1.set_ylim(0, 5.75)
+add_badge(ax1, "12 fallback = 3.72 ms\n(74.5% ngân sách 5 ms!)", x=0.98, y=0.80, color=PALETTE["rose"])
+style_axes(
+    ax1,
+    title="Chi phí ẩn NPU ↔ CPU Fallback Ping-Pong",
+    subtitle="Mạng 24 layer · activation 1 MiB · fallback xen kẽ",
+    xlabel="Số layer rơi về CPU (đặt xen kẽ)",
+    ylabel="Overhead cộng thêm (ms)",
+    grid_axis="y",
+)
+ax1.legend(fontsize=7.6, loc="upper left")
+
+contig = simulate_partition_fragmentation(24, [10, 11, 12], activation_bytes=1024 * 1024)["total_overhead_ms"]
+scatt = simulate_partition_fragmentation(24, [4, 12, 20], activation_bytes=1024 * 1024)["total_overhead_ms"]
+p4 = compute_mmap_page_alignment(100_000, 4096)["waste_pct"]
+p16 = compute_mmap_page_alignment(100_000, 16384)["waste_pct"]
+
+cats = ["3 fallback\nliên tiếp\n(ms)", "3 fallback\nrải rác\n(ms)", "mmap waste\ntrang 4 KB\n(%)", "mmap waste\ntrang 16 KB\n(%)"]
+vals = [contig, scatt, p4, p16]
+cols = [PALETTE["emerald"], PALETTE["rose"], PALETTE["sky"], PALETTE["amber"]]
+bx = np.arange(len(cats))
+bars = ax2.bar(bx, vals, width=0.56, color=cols, alpha=0.92)
+labels_txt = [f"{contig:.2f} ms", f"{scatt:.2f} ms\n(3.0×!)", f"{p4:.2f}%", f"{p16:.2f}%"]
+for bar, txt in zip(bars, labels_txt, strict=True):
+    ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.35, txt, ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=PALETTE["navy"])
+ax2.axvline(1.5, color="#CBD5E1", ls=":", lw=1.2)
+ax2.set_xticks(bx)
+ax2.set_xticklabels(cats, fontsize=7.8)
+ax2.set_ylim(0, 15.6)
+style_axes(
+    ax2,
+    title="Gom cụm Fallback & Phần đệm 16 KB",
+    subtitle="Trái: ms overhead (cùng 3 layer) · Phải: % padding section 100 KB",
+    ylabel="Giá trị (ms hoặc %)",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 

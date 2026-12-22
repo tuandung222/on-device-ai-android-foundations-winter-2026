@@ -4,6 +4,7 @@ subtitle: "Module 01 & 02 · On-Device AI trên Android"
 format:
   revealjs:
     theme: simple
+    css: ../assets/slides.css
     slide-number: true
     transition: fade
     toc: false
@@ -27,23 +28,44 @@ format:
 #| echo: false
 import matplotlib.pyplot as plt
 import numpy as np
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_android.roofline import estimate_roofline_metrics
 from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
 
-ai_grid = np.logspace(0.0, 3.6, 200)
-fig, ax = plt.subplots(figsize=(7.8, 4.1))
-for did, color in [("android_low_4gb", "#d95f02"), ("android_mid_6gb", "#1b9e77"), ("android_flagship_12gb", "#7570b3")]:
+apply_publication_style()
+ai_grid = np.logspace(0.0, 3.6, 240)
+fig, ax = plt.subplots(figsize=(8.2, 4.2))
+dev_colors = {
+    "android_low_4gb": PALETTE["amber"],
+    "android_mid_6gb": PALETTE["teal"],
+    "android_flagship_12gb": PALETTE["violet"],
+}
+for did, color in dev_colors.items():
     dev = DEVICE_PROFILES[did]
-    ax.loglog(ai_grid, np.minimum(dev.peak_compute_tflops * 1e3, dev.effective_decode_bw_gbps * ai_grid), color=color, lw=2.0, label=dev.display_name)
+    ax.loglog(ai_grid, np.minimum(dev.peak_compute_tflops * 1e3, dev.effective_decode_bw_gbps * ai_grid), color=color, lw=2.3, label=f"{dev.display_name} ({dev.effective_decode_bw_gbps:.1f} GB/s)")
+
 mid = DEVICE_PROFILES["android_mid_6gb"]
+ridge = (mid.peak_compute_tflops * 1e3) / mid.effective_decode_bw_gbps
+ax.axvline(ridge, color=PALETTE["teal"], ls="--", lw=1.2, alpha=0.75)
+ax.axvspan(1.0, ridge, color="#FEF3C7", alpha=0.25)
+ax.axvspan(ridge, 10**3.6, color="#DCFCE7", alpha=0.22)
+
+dec_x, dec_y, pre_x, pre_y = [], [], [], []
 for mn in ("SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B"):
     m = estimate_roofline_metrics(SMOL_MODEL_SPECS[mn], mid, seq_len=512)
-    ax.scatter([m["decode_ai"]], [mid.effective_decode_bw_gbps * float(m["decode_ai"])], color="#222", s=55, zorder=5)
-    ax.scatter([m["prefill_ai"]], [min(mid.peak_compute_tflops * 1e3, mid.effective_decode_bw_gbps * float(m["prefill_ai"]))], color="#e7298a", marker="^", s=65, zorder=5)
-ax.set_xlabel("Arithmetic Intensity (FLOPs / byte)")
-ax.set_ylabel("GFLOPs / s")
+    dec_x.append(float(m["decode_ai"]))
+    dec_y.append(mid.effective_decode_bw_gbps * float(m["decode_ai"]))
+    pre_x.append(float(m["prefill_ai"]))
+    pre_y.append(min(mid.peak_compute_tflops * 1e3, mid.effective_decode_bw_gbps * float(m["prefill_ai"])))
+
+ax.scatter(dec_x, dec_y, color=PALETTE["navy"], s=65, edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Decode (B=1, AI ≈ 3.2–3.7)")
+ax.scatter(pre_x, pre_y, color=PALETTE["rose"], marker="^", s=78, edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Prefill (S=512, AI > 1,360)")
+add_badge(ax, "Memory-Bound\n(máy Mid)", x=0.03, y=0.93, color=PALETTE["amber"], ha="left")
+add_badge(ax, "Compute-Bound\n(máy Mid)", x=0.97, y=0.93, color=PALETTE["emerald"], ha="right")
+style_axes(ax, xlabel="Arithmetic Intensity (FLOPs / byte)", ylabel="GFLOPs / s")
+ax.set_xlim(1.0, 4200)
+ax.set_ylim(20, 7e4)
 ax.legend(fontsize=8.0, loc="lower right")
-ax.grid(True, which="both", alpha=0.22)
 fig.tight_layout()
 plt.show()
 ```
@@ -97,11 +119,18 @@ plt.show()
 ## Lowering Pipeline & `Conv + BN` Fusion
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '14px'}}}%%
 flowchart LR
-    PT["PyTorch Eager"] -->|"torch.export + Dim"| IR["ONNX / Edge IR"]
-    IR -->|"Conv+BN Fusion"| OPT["Optimized Graph"]
-    OPT -->|"Partitioner"| PART["NPU + CPU Islands"]
-    PART -->|"mmap align"| BIN[".tflite / .pte / .gguf"]
+    PT["PyTorch Eager<br/>(Dynamic Python)"]:::io -->|"torch.export + Dim"| IR["ONNX / Edge IR<br/>(Đồ thị tĩnh)"]:::core
+    IR -->|"Conv+BN Fusion"| OPT["Optimized Graph<br/>(Ít node & DRAM)"]:::core
+    OPT -->|"Partitioner"| PART["NPU + CPU Islands<br/>(Tránh ping-pong)"]:::state
+    PART -->|"mmap 16 KB align"| BIN[".tflite / .pte / .gguf<br/>(Zero-copy)"]:::accent
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.6px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.6px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.6px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.6px,color:#4C1D95
 ```
 
 - `DISABLE_ALL` (`12` nodes) → `ENABLE_BASIC` (`9` nodes, **xóa 3 node BN**, `max_diff = 1.49e-07` ở `seed=42`).
@@ -118,7 +147,9 @@ flowchart LR
 #| echo: false
 import matplotlib.pyplot as plt
 from edge_android.graph_export import simulate_partition_fragmentation
+from edge_android.plotting import PALETTE, apply_publication_style, style_axes
 
+apply_publication_style()
 counts = [0, 1, 2, 3, 4, 6, 8, 12]
 tr, sy = [], []
 for c in counts:
@@ -127,18 +158,17 @@ for c in counts:
     tr.append(float(r["transfer_ms"]))
     sy.append(float(r["sync_ms"]))
 x = list(range(len(counts)))
-fig, ax = plt.subplots(figsize=(7.6, 3.9))
-ax.bar(x, tr, label="Transfer (DMA/LPDDR)", color="#2b8cbe")
-ax.bar(x, sy, bottom=tr, label="Barrier sync (120 us/trans)", color="#de2d26")
+fig, ax = plt.subplots(figsize=(8.0, 4.0))
+ax.bar(x, tr, width=0.62, label="Transfer (DMA/LPDDR)", color=PALETTE["blue"])
+ax.bar(x, sy, width=0.62, bottom=tr, label="Barrier sync (120 µs/trans)", color=PALETTE["rose"])
 for xi, a, b in zip(x, tr, sy, strict=True):
-    ax.text(xi, a + b + 0.08, f"{a+b:.2f}", ha="center", fontsize=8)
-ax.axhline(5.0, color="#444", linestyle="--", lw=1.1, label="Model latency 5.0 ms")
+    ax.text(xi, a + b + 0.12, f"{a+b:.2f}", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PALETTE["navy"])
+ax.axhline(5.0, color=PALETTE["slate"], linestyle="--", lw=1.3, label="Model latency 5.0 ms")
 ax.set_xticks(x)
 ax.set_xticklabels([str(c) for c in counts])
-ax.set_xlabel("Số layer fallback xen kẽ (mạng 24 layer)")
-ax.set_ylabel("Overhead (ms)")
-ax.legend(fontsize=8.2)
-ax.grid(axis="y", alpha=0.25)
+ax.set_ylim(0, 5.7)
+style_axes(ax, xlabel="Số layer fallback xen kẽ (mạng 24 layer)", ylabel="Overhead (ms)", grid_axis="y")
+ax.legend(fontsize=8.2, loc="upper left")
 fig.tight_layout()
 plt.show()
 ```

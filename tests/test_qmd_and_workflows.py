@@ -165,6 +165,9 @@ def test_prose_terminology_and_rendering_hygiene() -> None:
         assert "``" not in cleaned, f"Empty/broken backticks in {path.relative_to(root)}"
         for mermaid in _MERMAID_RE.findall(text):
             assert "$0" not in mermaid, f"Unescaped $0 inside Mermaid in {path.relative_to(root)}"
+            assert mermaid.lstrip().startswith("%%| echo: false"), (
+                f"Mermaid block missing '%%| echo: false' in {path.relative_to(root)}"
+            )
 
 
 def _lecture_qmds() -> list[Path]:

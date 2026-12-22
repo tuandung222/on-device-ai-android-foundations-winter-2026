@@ -61,6 +61,10 @@ format:
     toc: true
     code-copy: true
     code-fold: false
+    fig-dpi: 180
+    fig-align: center
+    lightbox: true
+    include-after-body: assets/diagram-viewer.html
 
 execute:
   warning: false

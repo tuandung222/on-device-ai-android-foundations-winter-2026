@@ -17,6 +17,11 @@ subtitle: "Cold vs Warm, Đường cong nhiệt, Đảo nhãn Top-1 sát nút, C
 
 ## 1. Tại sao "18 tok/s trong phòng lab" chỉ còn ~10 tok/s khi dùng thật?
 
+::: {.callout-important}
+## Tình huống thực tế: Phản hồi người dùng trái ngược báo cáo benchmark
+Nhóm đánh giá chạy 10 giây trên điện thoại đang cắm cáp USB trên bàn mát và ghi nhận **`18.0 tok/s`**. Nhưng khi người dùng thật tóm tắt tài liệu liên tục 3–4 phút trên tay (không cắm sạc, màn hình sáng 50%), khung máy nóng lên sau `~45 giây` và tốc độ `p05` tụt **`41.9%`** xuống còn **`10.46 tok/s`** kèm giật khung hình UI.
+:::
+
 Bốn lỗi đo lường khiến số liệu thử nghiệm lệch xa trải nghiệm người dùng thật:
 1. **Gộp hoặc bỏ qua `cold start`:** Lần đầu mở model phải `mmap` file, cấp phát arena và biên dịch GPU/NPU shader (chậm hơn hàng chục đến hàng trăm lần so với lượt chạy warm).
 2. **Chỉ đo ngắn hạn (`burst`) 10 giây rồi vội kết luận:** Máy nguội đạt công suất đỉnh trong `30–45` giây đầu; sau đó OS ép hạ xung về ngưỡng nhiệt bền vững (`2.5–5.0 W`).
@@ -26,13 +31,20 @@ Bốn lỗi đo lường khiến số liệu thử nghiệm lệch xa trải ngh
 ## 2. Quy trình đo chuẩn & Hướng dẫn dùng Perfetto
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    COLD["1. Cold Start<br/>(Session init + first run)"] --> WARM["2. Warm Steady-State<br/>(p50 / p95 / p99 sau warmup)"]
-    WARM --> SUST["3. Sustained Thermal<br/>(5 phút · rút sạc · pin 40-60%)"]
-    SUST --> QUAL["4. Task-Level Eval<br/>(Cosine + KL + Top-1 + JSON/vi-VN)"]
-    QUAL --> GATE{"Release Gate<br/>(fail-closed)"}
-    GATE -->|"PASS"| SHIP["Staged Rollout<br/>(Telemetry không chứa PII + Hybrid Cloud)"]
-    GATE -->|"FAIL"| STOP["Chặn phát hành & Debug"]
+    COLD["1. Cold Start<br/>(Session init + 1st run)"]:::io --> WARM["2. Warm Steady-State<br/>(p50 / p95 / p99 sau warmup)"]:::core
+    WARM --> SUST["3. Sustained Thermal<br/>(5 phút · rút sạc · pin 40–60%)"]:::state
+    SUST --> QUAL["4. Task-Level Eval<br/>(Cosine + KL + Top-1 + JSON/vi-VN)"]:::core
+    QUAL --> GATE{"Release Gate<br/>(fail-closed)"}:::state
+    GATE -->|"PASS"| SHIP["Staged Rollout<br/>(Telemetry không PII + Hybrid Cloud)"]:::io
+    GATE -->|"FAIL"| STOP["Chặn phát hành & Debug"]:::danger
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
 ```
 
 ### 2.1 Kịch bản đo trên thiết bị thật bằng `adb` + `android/edge_trace.pbtxt`
@@ -149,7 +161,6 @@ for label, cos, kl, top1, size_mb, p95_ms in cases:
 **Điểm cần chú ý trước khi xem hình:** So sánh tốc độ trung bình `10s` đầu (*burst*) với mức **`p05`** (*5% thời gian chậm nhất*) trong bài test liên tục 5 phút.
 
 ```{python}
-import matplotlib.pyplot as plt
 from edge_android.benchmark_gate import simulate_sustained_thermal_curve
 
 times, tps, summary = simulate_sustained_thermal_curve(
@@ -161,17 +172,66 @@ print(
     f"Sustained p05 : {summary['sustained_p05_tps']:.2f} tok/s "
     f"(drop {summary['drop_burst_to_p05_pct']:.1f}%)"
 )
+```
 
-fig, ax = plt.subplots(figsize=(7.6, 3.8))
-ax.plot(times, tps, lw=2.2, color="#d95f02", label="Throughput (tok/s)")
-ax.axhline(summary["burst_10s_avg_tps"], color="#2b8cbe", linestyle="--", label=f"10s Burst Avg ({summary['burst_10s_avg_tps']} tok/s)")
-ax.axhline(summary["sustained_p05_tps"], color="#b2182b", linestyle=":", label=f"Sustained p05 ({summary['sustained_p05_tps']} tok/s)")
-ax.set_xlabel("Thời gian chạy liên tục (giây)")
-ax.set_ylabel("Throughput (tok/s)")
-ax.set_title("Đường cong suy giảm hiệu năng do nhiệt (mô hình giải tích 300s)")
-ax.legend(fontsize=8.2)
-ax.grid(True, alpha=0.25)
-fig.tight_layout()
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Suy giảm nhiệt 300s & So sánh Cold vs Warm"
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.2), gridspec_kw={"width_ratios": [1.3, 1.0]})
+
+ax1.plot(times, tps, lw=2.4, color=PALETTE["amber"], label="Throughput (tok/s)")
+ax1.fill_between(
+    times,
+    summary["sustained_p05_tps"],
+    tps,
+    where=[v >= summary["sustained_p05_tps"] for v in tps],
+    color=PALETTE["amber"],
+    alpha=0.14,
+)
+ax1.axhline(summary["burst_10s_avg_tps"], color=PALETTE["blue"], ls="--", lw=1.3, label=f"10s Burst Avg ({summary['burst_10s_avg_tps']} tok/s)")
+ax1.axhline(summary["sustained_p05_tps"], color=PALETTE["rose"], ls=":", lw=1.5, label=f"Sustained p05 ({summary['sustained_p05_tps']} tok/s)")
+ax1.axvline(45, color=PALETTE["muted"], ls="-.", lw=1.0, alpha=0.7)
+add_badge(ax1, f"Giảm {summary['drop_burst_to_p05_pct']:.1f}% sau hạ xung nhiệt", x=0.97, y=0.93, color=PALETTE["rose"])
+ax1.set_ylim(8.5, 20.5)
+style_axes(
+    ax1,
+    title="Suy giảm thông lượng do nhiệt (300s)",
+    subtitle="Khởi phát hạ xung ở ~45s khi chạm giới hạn tản nhiệt thụ động",
+    xlabel="Thời gian chạy liên tục (giây)",
+    ylabel="Throughput (tok / s)",
+)
+ax1.legend(fontsize=7.7, loc="lower left")
+
+lat_labels = ["Cold Init\n+ 1st Run", "Warm\np50", "Warm\np95", "Warm\np99"]
+lat_vals = [
+    float(cw["cold_init_plus_first_ms"]),
+    float(cw["warm_p50_ms"]),
+    float(cw["warm_p95_ms"]),
+    float(cw["warm_p99_ms"]),
+]
+lat_cols = [PALETTE["rose"], PALETTE["emerald"], PALETTE["blue"], PALETTE["violet"]]
+bx = np.arange(len(lat_labels))
+bars = ax2.bar(bx, lat_vals, width=0.55, color=lat_cols, alpha=0.92)
+ax2.set_yscale("log")
+ax2.set_ylim(min(lat_vals) * 0.4, max(lat_vals) * 3.8)
+for bar, val in zip(bars, lat_vals, strict=True):
+    ax2.text(bar.get_x() + bar.get_width() / 2, val * 1.18, f"{val:.3f} ms" if val < 1 else f"{val:.2f} ms", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=PALETTE["navy"])
+add_badge(ax2, f"Cold / Warm ≈ {cw['cold_to_warm_ratio']:.0f}×", x=0.97, y=0.93, color=PALETTE["rose"])
+ax2.set_xticks(bx)
+ax2.set_xticklabels(lat_labels, fontsize=8.0, fontweight="bold")
+style_axes(
+    ax2,
+    title="Cold Start vs Warm Steady-State (log)",
+    subtitle="Trộn Cold vào mean sẽ bóp méo hoàn toàn báo cáo latency",
+    ylabel="Latency (ms, thang log)",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 

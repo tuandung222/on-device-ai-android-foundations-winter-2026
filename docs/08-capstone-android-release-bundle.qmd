@@ -18,13 +18,21 @@ subtitle: "Pipeline CI fail-closed, SHA-256 Manifest, Dual-Slot Rollback, Kiểm
 ## 1. Kiến trúc Pipeline Capstone End-to-End
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    EXP["1. Export FP32<br/>(mobile_conv + smol_mlp)"] --> OPT["2. ORT Graph Opt<br/>(DISABLE / BASIC / ALL)"]
-    OPT --> Q["3. Quantization<br/>(Static INT8 QDQ + Dyn UINT8)"]
-    Q --> GATE["4. Strict Gate<br/>(64 eval · top1 >= 95%)"]
-    GATE --> FEAS["5. 3-Tier RAM Matrix<br/>+ 12-check android/ Audit"]
-    FEAS --> MAN["6. Atomic Manifest<br/>(SHA-256 + 5-level thermal)"]
-    MAN --> CI["7. CI Report & Pages<br/>(fail-closed exit 1)"]
+    EXP["1. Export FP32<br/>(mobile_conv + smol_mlp)"]:::io --> OPT["2. ORT Graph Opt<br/>(DISABLE / BASIC / ALL)"]:::core
+    OPT --> Q["3. Quantization<br/>(Static INT8 QDQ + Dyn UINT8)"]:::core
+    Q --> GATE["4. Strict Gate<br/>(64 eval · top1 ≥ 95%)"]:::state
+    GATE --> FEAS["5. 3-Tier RAM Matrix<br/>+ 12-check android/ Audit"]:::accent
+    FEAS --> MAN["6. Atomic Manifest<br/>(SHA-256 + 5 mức nhiệt)"]:::io
+    MAN --> CI["7. CI Report & Pages<br/>(fail-closed exit 1)"]:::danger
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
 ```
 
 ### Đặc tả schema (contract) `BundleManifest` giữa đội ML và đội Android
@@ -65,6 +73,104 @@ with tempfile.TemporaryDirectory() as tmp:
 
 *(Để xem trang báo cáo đầy đủ kèm ma trận 5 mô hình × 3 phân khúc máy, mở trực tiếp trang **[Báo cáo Release Gate tự động](../reports/latest-release-gate.qmd)** — được CI tự động tạo lại mỗi lần push lên `main`.)*
 
+### Ma trận khả thi RAM 3 phân khúc & Kết quả Release Gate
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Ma trận khả thi RAM 5 SLM × 3 Android Tier"
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+import numpy as np
+from edge_android.android_guard import evaluate_android_memory_budget
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+from edge_android.specs import DEVICE_PROFILES, SMOL_MODEL_SPECS
+
+apply_publication_style()
+models = ["SmolLM2-135M", "Qwen2.5-0.5B", "Gemma-3-1B", "Qwen2.5-1.5B", "SmolLM2-1.7B"]
+tiers = [
+    ("android_low_4gb", "Low 4 GB\n(1,126 MiB)"),
+    ("android_mid_6gb", "Mid 6 GB\n(1,843 MiB)"),
+    ("android_flagship_12gb", "Flagship 12 GB\n(4,096 MiB)"),
+]
+risk_style = {
+    "SAFE": ("#DCFCE7", "#059669", "#065F46"),
+    "WARN": ("#FEF3C7", "#D97706", "#92400E"),
+    "HIGH_OOM_RISK": ("#FFE4E6", "#E11D48", "#9F1239"),
+    "OOM": ("#FEE2E2", "#B91C1C", "#7F1D1D"),
+}
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.4), gridspec_kw={"width_ratios": [1.35, 1.0]})
+ax1.set_facecolor("#FFFFFF")
+for i, m in enumerate(models):
+    for j, (tid, _) in enumerate(tiers):
+        res = evaluate_android_memory_budget(SMOL_MODEL_SPECS[m], DEVICE_PROFILES[tid], seq_len=2048, use_mmap=True)
+        risk = str(res["lmkd_risk"])
+        pct = float(res["total_pss_mib"]) / float(res["budget_mib"]) * 100.0
+        face, edge, tcol = risk_style.get(risk, ("#F1F5F9", "#CBD5E1", "#334155"))
+        y_idx = len(models) - 1 - i
+        box = FancyBboxPatch(
+            (j + 0.06, y_idx + 0.12),
+            0.88,
+            0.76,
+            boxstyle="round,pad=0.02,rounding_size=0.12",
+            facecolor=face,
+            edgecolor=edge,
+            lw=1.2,
+        )
+        ax1.add_patch(box)
+        ax1.text(
+            j + 0.5,
+            y_idx + 0.50,
+            f"{risk.replace('_', ' ')}\n{pct:.0f}% ({res['total_pss_mib']:.0f} MiB)",
+            ha="center",
+            va="center",
+            fontsize=7.4,
+            fontweight="bold",
+            color=tcol,
+        )
+
+ax1.set_xlim(0, len(tiers))
+ax1.set_ylim(0, len(models))
+ax1.set_xticks([j + 0.5 for j in range(len(tiers))])
+ax1.set_xticklabels([lbl for _, lbl in tiers], fontsize=8.3, fontweight="bold", color=PALETTE["navy"])
+ax1.xaxis.tick_top()
+ax1.set_yticks([len(models) - 1 - i + 0.5 for i in range(len(models))])
+ax1.set_yticklabels(models, fontsize=8.3, fontweight="bold", color=PALETTE["slate"])
+for sp in ax1.spines.values():
+    sp.set_visible(False)
+ax1.tick_params(length=0)
+ax1.set_title("Ma trận khả thi RAM (INT4 g=64 · S=2048 · mmap=True)", loc="left", fontsize=10.2, fontweight="bold", color=PALETTE["navy"], pad=26)
+
+art_names = [a.name for a in manifest.artifacts]
+art_kb = [a.size_bytes / 1024.0 for a in manifest.artifacts]
+bx = np.arange(len(art_names))
+bars = ax2.bar(bx, art_kb, width=0.46, color=[PALETTE["blue"], PALETTE["teal"]], alpha=0.92)
+for bar, kb, a in zip(bars, art_kb, manifest.artifacts, strict=True):
+    ax2.text(
+        bar.get_x() + bar.get_width() / 2,
+        kb + 0.9,
+        f"{kb:.1f} KB\n({'PASS' if a.gate_passed else 'FAIL'})",
+        ha="center",
+        va="bottom",
+        fontsize=8.1,
+        fontweight="bold",
+        color=PALETTE["navy"],
+    )
+ax2.set_xticks(bx)
+ax2.set_xticklabels([f"{a.name}\n({a.quantization})" for a in manifest.artifacts], fontsize=8.0, fontweight="bold")
+ax2.set_ylim(0, max(art_kb) * 1.48)
+add_badge(ax2, "Strict Gate: top1 ≥ 95% (64 eval)\n12/12 Android Audit PASS", x=0.03, y=0.94, color=PALETTE["emerald"], ha="left")
+style_axes(
+    ax2,
+    title="Capstone Quantized Artifacts",
+    subtitle="SHA-256 verified · 16 KB page-size manifest",
+    ylabel="Dung lượng artifact (KB)",
+    grid_axis="y",
+)
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
 ### 2.2 Kiểm chứng `SHA-256` phát hiện lật 1 bit trước khi `mmap()`
 
 **Điểm cần chú ý trước khi chạy:** Chỉ lật đúng **1 bit** (`^= 0x01`) giữa file artifact nhị phân; mã băm `SHA-256` đổi hoàn toàn ⇒ `ModelDeliveryManager.kt` sẽ ném `SecurityException` và xóa file `.tmp` thay vì để `mmap()` crash `SIGBUS`.
@@ -103,13 +209,20 @@ with tempfile.TemporaryDirectory() as tmp:
 ### Luồng Dual-Slot Atomic Update trên thiết bị người dùng
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    DL["Tải model v2 vào file tạm (.tmp)"] --> HASH{"Khớp SHA-256<br/>trong manifest?"}
-    HASH -->|"KHÔNG"| DROP["Xóa .tmp · Giữ nguyên slot v1<br/>(Báo telemetry hash_mismatch)"]
-    HASH -->|"CÓ"| MOVE["fd.sync() + ATOMIC_MOVE -> models/v2/"]
-    MOVE --> SMOKE{"1 lượt smoke inference<br/>+ xóa shader/KV cache?"}
-    SMOKE -->|"PASS"| SWITCH["Đổi active_model_version = v2"]
+    DL["1. Tải model v2 vào file tạm (.tmp)"]:::core --> HASH{"2. Khớp SHA-256<br/>trong manifest?"}:::state
+    HASH -->|"KHÔNG"| DROP["Xóa .tmp · Giữ nguyên slot v1<br/>(Gửi telemetry hash_mismatch)"]:::danger
+    HASH -->|"CÓ"| MOVE["3. fd.sync() + ATOMIC_MOVE → models/v2/"]:::core
+    MOVE --> SMOKE{"4. 1 lượt smoke inference<br/>+ xóa shader / KV cache cũ?"}:::state
+    SMOKE -->|"PASS"| SWITCH["5. Đổi active_model_version = v2"]:::io
     SMOKE -->|"FAIL"| DROP
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
 ```
 
 ### Quy tắc kiểm tra nhanh Bundle sau khi chạy `make capstone`
