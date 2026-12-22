@@ -109,10 +109,19 @@ table tbody tr:nth-child(even) {
 
 .quarto-figure img,
 .cell-output-display img {
+  max-width: 100% !important;
+  width: auto !important;
+  height: auto !important;
+  display: block;
+  margin: 0 auto;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   box-shadow: 0 3px 14px rgba(15, 23, 42, 0.05);
   background: #ffffff;
+}
+
+.cell-output-display {
+  overflow-x: visible;
 }
 
 figcaption {

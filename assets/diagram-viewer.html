@@ -1,27 +1,28 @@
 <style>
   /* Force crisp, light high-contrast Mermaid subgraphs & labels */
+  svg.mermaid-js .cluster rect,
+  .edge-diagram-stage svg .cluster rect,
   .cell-output-display .mermaid .cluster rect,
-  .mermaid .cluster rect,
-  pre.mermaid .cluster rect {
+  .mermaid .cluster rect {
     fill: #f8fafc !important;
     stroke: #cbd5e1 !important;
     stroke-width: 1.5px !important;
     rx: 10px !important;
     ry: 10px !important;
   }
-  .cell-output-display .mermaid .cluster-label span,
-  .cell-output-display .mermaid .cluster-label text,
-  .cell-output-display .mermaid .cluster-label p,
-  .mermaid .cluster-label span,
-  .mermaid .cluster-label text,
-  .mermaid .cluster-label p {
+  svg.mermaid-js .cluster-label span,
+  svg.mermaid-js .cluster-label text,
+  svg.mermaid-js .cluster-label p,
+  .edge-diagram-stage svg .cluster-label span,
+  .edge-diagram-stage svg .cluster-label text,
+  .edge-diagram-stage svg .cluster-label p {
     color: #0f172a !important;
     fill: #0f172a !important;
     font-weight: 700 !important;
     font-size: 13px !important;
   }
-  .cell-output-display .mermaid .edgeLabel,
-  .mermaid .edgeLabel {
+  svg.mermaid-js .edgeLabel,
+  .edge-diagram-stage svg .edgeLabel {
     background-color: #ffffff !important;
     color: #334155 !important;
   }
@@ -265,11 +266,12 @@
     bar.querySelector('[data-act="close"]').addEventListener("click", close);
   }
 
-  function enhanceNode(node) {
-    if (!node || node.dataset.edgeEnhanced === "1") return;
-    const svg = node.querySelector("svg");
-    if (!svg) return;
-    node.dataset.edgeEnhanced = "1";
+  function enhanceSvg(svg) {
+    if (!svg || svg.dataset.edgeEnhanced === "1") return;
+    if (svg.closest(".edge-diagram-shell")) return;
+    // Ensure real Mermaid content is rendered (never an empty placeholder)
+    if (!svg.querySelector("g.nodes, g.clusters, .node, .cluster, path")) return;
+    svg.dataset.edgeEnhanced = "1";
 
     const shell = document.createElement("div");
     shell.className = "edge-diagram-shell";
@@ -289,13 +291,13 @@
     vp.className = "edge-diagram-viewport";
     const stage = document.createElement("div");
     stage.className = "edge-diagram-stage";
+
+    const parent = svg.parentNode;
+    parent.insertBefore(shell, svg);
     stage.appendChild(svg);
     vp.appendChild(stage);
-
-    node.parentNode.insertBefore(shell, node);
     shell.appendChild(bar);
     shell.appendChild(vp);
-    node.style.display = "none";
 
     const resetBtn = bar.querySelector('[data-act="reset"]');
     const ctl = attachPanZoom(vp, stage, resetBtn, 1.0);
@@ -305,16 +307,19 @@
     bar.querySelector('[data-act="full"]').addEventListener("click", () => openFullscreen(svg));
   }
 
+  let scanTimer = null;
   function scan() {
-    document.querySelectorAll(".mermaid, pre.mermaid").forEach(enhanceNode);
+    // Wait until Quarto mermaid-init.js finishes converting ALL pre.mermaid-js into svg.mermaid-js
+    if (document.querySelectorAll("pre.mermaid-js").length > 0) return;
+    document.querySelectorAll("svg.mermaid-js").forEach(enhanceSvg);
+  }
+  function scheduleScan() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(scan, 200);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", scan);
-  } else {
-    scan();
-  }
-  const obs = new MutationObserver(() => scan());
+  window.addEventListener("load", scheduleScan);
+  const obs = new MutationObserver(scheduleScan);
   obs.observe(document.documentElement, { childList: true, subtree: true });
 })();
 </script>
