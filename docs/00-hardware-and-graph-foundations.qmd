@@ -1,0 +1,302 @@
+---
+title: "Module 00 — Nền tảng Kiến trúc Phần cứng, Biểu diễn Số & Đồ thị Tính toán"
+subtitle: "Cầu nối dành cho kỹ sư Deep Learning & toán cơ bản: MAC/SIMD, Tháp bộ nhớ, CPU/GPU/NPU (Systolic Array), IEEE-754/INT, 1D Memory & Computation Graph (DAG)"
+---
+
+> **Trình độ** nền tảng (bắt đầu từ con số 0 về hệ thống) · **Thời lượng** ~2.0 giờ · **Kiến thức tiên quyết** Deep Learning (PyTorch) & đại số tuyến tính cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+Nếu nền tảng của bạn là **Deep Learning và toán cơ bản** (biết nhân ma trận, `Conv2d`, `Transformer`, `autograd` trong PyTorch nhưng chưa học chuyên sâu Kiến trúc Máy tính hay Trình biên dịch), bài học này xây trọn bộ nền móng lý thuyết trước khi bước vào các tối ưu chuyên sâu ở Module 01–09:
+
+- Hiểu bên trong một con chip thực thi phép nhân ma trận như thế nào: **MAC unit**, **SIMD/Vectorization**, **Tháp bộ nhớ (Memory Hierarchy)**, và sự khác biệt bản chất giữa **CPU**, **GPU**, và **NPU (Systolic Array)**.
+- Đọc hiểu cấu trúc bit của **`FP32`**, **`BF16`**, **`FP16`**, **`INT8`**, **`INT4`** — và tự chứng minh bằng code lý do `FP16` dễ tràn số (`overflow`) hoặc rớt về `0` (`underflow`).
+- Hiểu cách một tensor nhiều chiều nằm trên **bộ nhớ 1 chiều phẳng (`1D flat memory`)**, khái niệm **Cache Line (`64 B`)**, **Stride**, và **Spatial Locality** (`NCHW` vs `NHWC`).
+- Hiểu rõ **Đồ thị tính toán (`Computation Graph` / `DAG`)**, sự khác nhau giữa **Dynamic Graph (Eager)** khi train và **Static Graph (IR)** khi triển khai inference, cùng vai trò của **Operator Fusion** và **Virtual Memory (`mmap`)**.
+:::
+
+## 1. Giải phẫu phần cứng: Phép nhân ma trận chạy thế nào bên trong con chip?
+
+Khi bạn viết `y = x @ W.T` trong PyTorch, phần cứng phải làm liên tục hai việc: **(1) lấy dữ liệu từ bộ nhớ đưa vào bộ tính toán**, và **(2) thực hiện phép tính số học**.
+
+### 1.1 Đơn vị tính toán cơ bản: `MAC` & `SIMD`
+
+- **`MAC` (Multiply-Accumulate):** Hầu hết mạng nơ-ron (từ `Linear`, `Conv2d` đến `Attention`) đều quy về hàng triệu phép nhân-cộng dồn dạng $a \leftarrow a + x_i \cdot w_i$. Một phép `MAC` tương ứng **`2 FLOPs`** (1 phép nhân + 1 phép cộng).
+- **`SIMD` (Single Instruction, Multiple Data):** Thay vì CPU đọc từng cặp số một để nhân (tốn 1 lệnh cho 1 số), các bộ xử lý ARM trên điện thoại (tập lệnh **NEON**, **`i8mm`**, **SME2**) nạp cả một thanh ghi vector **128-bit** và chạy **1 lệnh duy nhất** trên:
+  - **`4`** số `FP32` cùng lúc ($4 \times 32 = 128\text{ bit}$), hoặc
+  - **`8`** số `FP16` cùng lúc, hoặc
+  - **`16`** số `INT8` cùng lúc!
+
+Đó là lý do đầu tiên giải thích vì sao thu gọn số bit từ `FP32` xuống `INT8` giúp tăng tốc độ tính toán ngay trên CPU điện thoại.
+
+### 1.2 Tháp bộ nhớ (`Memory Hierarchy`): Nhanh thì nhỏ, to thì chậm và tốn pin
+
+Một con chip **không thể** đặt 6 GB RAM ngay sát bộ tính toán MAC vì rào cản vật lý về diện tích silicon và dòng điện rò. Do đó mọi máy tính và điện thoại đều tổ chức bộ nhớ theo hình kim tự tháp:
+
+| Tầng bộ nhớ | Dung lượng điển hình (Mobile) | Độ trễ truy cập | Năng lượng đọc (64-bit, Horowitz 2014) | Vai trò |
+| --- | --- | ---: | ---: | --- |
+| **Registers** (Thanh ghi) | Vài KB / nhân | `~1` chu kỳ (`< 0.5 ns`) | `~1–2 pJ` | Giữ toán hạng đang tính trực tiếp |
+| **L1 / L2 Cache** | `64 KB` – `1 MB` / nhân | `~1–5 ns` | `~5–20 pJ` | Bộ đệm tự động giữ dữ liệu vừa dùng |
+| **On-chip SRAM / VTCM** (NPU) | `2–8 MB` | `~5–10 ns` | `~20–50 pJ` | Bộ nhớ nhanh cục bộ ngay trong NPU |
+| **Off-chip LPDDR DRAM** (RAM) | `4–12 GB` | `~80–120 ns` | **`1,300–2,600 pJ`** | Chứa toàn bộ trọng số model & KV-cache |
+| **UFS Flash** (Bộ nhớ trong) | `128–512 GB` | `~50,000–200,000 ns` | Rất cao | Lưu file `.litertlm` / `.pte` / `.onnx` khi chưa nạp |
+
+*Nhìn vào cột Năng lượng:* Một phép nhân `INT8` chỉ tốn khoảng **`~0.2 pJ`**, nhưng một lần chạy ra **DRAM** lấy 64 bit dữ liệu tốn **`~2,000 pJ`** — **đắt gấp `10,000×` phép nhân**! Vì vậy, nghệ thuật tối ưu On-Device AI thực chất là **giảm tối đa số lần phải đi ra DRAM**.
+
+### 1.3 CPU vs GPU vs NPU (`Systolic Array`): Tại sao cần 3 loại chip khác nhau?
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart LR
+    subgraph CPU["CPU (Đa năng · Control-heavy)"]
+        direction TB
+        C1["Bộ điều khiển phức tạp<br/>(Branch prediction · Out-of-order)"]:::core
+        C2["Cache lớn + vài làn SIMD<br/>(NEON / i8mm / SME2)"]:::core
+        C3["Giỏi: Logic, Tokenizer, Decode nhỏ"]:::io
+    end
+    subgraph GPU["Mobile GPU (Song song dữ liệu · SIMT)"]
+        direction TB
+        G1["Hàng nghìn ALU nhỏ<br/>(Chạy cùng 1 shader trên nhiều điểm)"]:::accent
+        G2["Ẩn độ trễ DRAM bằng<br/>chuyển đổi warp/wavefront"]:::accent
+        G3["Giỏi: Ảnh, Prefill prompt dài"]:::io
+    end
+    subgraph NPU["NPU / DSP (Chuyên dụng Ma trận)"]
+        direction TB
+        N1["Mảng MAC dạng Systolic Array<br/>(Truyền dữ liệu trực tiếp giữa ô kề)"]:::state
+        N2["On-chip SRAM / VTCM (2–8 MB)<br/>(Tái sử dụng trọng số · ít chạm DRAM)"]:::state
+        N3["Giỏi: Conv / MatMul INT8 & W4A8<br/>(TOPS/W cao nhất · mát máy nhất)"]:::io
+    end
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef accent fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    style CPU fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style GPU fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style NPU fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+```
+
+- **CPU** dành phần lớn diện tích silicon cho **bộ điều khiển rẽ nhánh** và **cache** để chạy hệ điều hành, giao diện, vòng lặp phức tạp. Số lượng ô tính toán `MAC` ít.
+- **GPU** cắt bỏ bộ điều khiển phức tạp để nhồi **hàng nghìn nhân tính song song** (mô hình *SIMT — Single Instruction, Multiple Threads*). Rất mạnh khi xử lý hàng trăm nghìn pixel ảnh hoặc prefill song song 512 token, nhưng tiêu thụ điện cao.
+- **NPU (Neural Processing Unit)** đi xa thêm một bước: dùng kiến trúc **Systolic Array** (mảng các ô MAC nối thẳng với nhau như nhịp tim bơm dữ liệu). Trọng số được nạp vào ô MAC từ **SRAM** một lần rồi giữ tại chỗ (*weight-stationary*), trong khi các vector activation chảy ngang qua từng ô để nhân-cộng liên tiếp mà **không cần ghi trung gian ra DRAM**. Nhờ đó NPU đạt tỷ số hiệu năng trên mỗi Watt (`TOPS/W`) cao nhất trên điện thoại.
+
+## 2. Biểu diễn số trên máy tính (`FP32`, `BF16`, `FP16`, `INT8`, `INT4`)
+
+Trong toán học thuần túy, số thực $x \in \mathbb{R}$ có độ chính xác vô hạn. Nhưng trong phần cứng số, mỗi con số bị gói trong một số bit cố định. Với dấu phẩy động (**IEEE-754**):
+
+$$
+x = (-1)^{\text{sign}} \times 2^{\text{exponent} - \text{bias}} \times (1 + \text{mantissa})
+$$
+
+- **Exponent (số mũ)** quyết định **dải động (`dynamic range`)** — số lớn nhất và số nhỏ nhất khác 0 biểu diễn được.
+- **Mantissa (phần định trị)** quyết định **độ mịn (`precision`)** — bao nhiêu chữ số thập phân đáng tin cậy.
+
+| Định dạng | Tổng bit | Sign / Exp / Mantissa | Dải giá trị lớn nhất | Số dương chuẩn nhỏ nhất (`tiny`) | Ứng dụng chính |
+| --- | ---: | :---: | ---: | ---: | --- |
+| **`FP32`** | `32` | `1 / 8 / 23` | `3.40 × 10^38` | `1.18 × 10^-38` | Huấn luyện chuẩn, tham chiếu độ chính xác |
+| **`BF16`** | `16` | `1 / 8 / 7` | `3.39 × 10^38` | `1.18 × 10^-38` | Huấn luyện LLM (dải động y hệt `FP32`, khó tràn số) |
+| **`FP16`** | `16` | `1 / 5 / 10` | **`65,504`** | **`6.10 × 10^-5`** | GPU/NPU di động, KV-cache (dễ tràn/underflow!) |
+| **`INT8`** | `8` | Số nguyên bù 2 | `[-128, 127]` | Bước `1` (kèm `scale`) | Lượng tử hóa chuẩn cho Vision, Audio, NPU |
+| **`INT4`** | `4` | Số nguyên bù 2 | `[-8, 7]` | Bước `1` (kèm `scale` theo nhóm) | Nén trọng số SLM để giảm băng thông LPDDR |
+
+::: {.callout-warning}
+## Bẫy `FP16` trên thiết bị di động: `Overflow` & `Underflow`
+Vì `FP16` chỉ có **5 bit số mũ**, mọi giá trị lớn hơn `65,504` (ví dụ tổng bình phương trong `LayerNorm` hoặc logit tích lũy lớn) sẽ lập tức biến thành **`+inf` → `NaN`**. Ngược lại, mọi số dương nhỏ hơn `6.10 × 10^-5` rơi vào vùng *subnormal*, và dưới `5.96 × 10^-8` bị ép về **`0.0`** — nếu số đó là `scale` ở mẫu số khi chia lượng tử hóa, bạn sẽ nhận ngay lỗi **`NaN`** (Module 03)!
+:::
+
+## 3. Bộ nhớ 1 chiều (`1D Flat Memory`), `Cache Line` & Tensor Layout (`NCHW` vs `NHWC`)
+
+Trong PyTorch, bạn làm việc với tensor 4 chiều `[N, C, H, W]`. Nhưng bộ nhớ RAM vật lý **không phải mảng 4 chiều** — nó là một dãy byte **1 chiều thẳng tắp** đánh địa chỉ `0, 1, 2, ...`.
+
+Khi CPU cần đọc **1 số `FP32` (4 bytes)** từ DRAM, bộ điều khiển bộ nhớ không bao giờ đọc lẻ 4 bytes; nó đọc trọn **1 Cache Line = 64 bytes** (`16` số `FP32` nằm kề nhau) vào L1 Cache:
+- Nếu vòng lặp của bạn đọc các phần tử **nằm kề nhau trong RAM (`stride = 1`)**, 15 lần đọc kế tiếp đã nằm sẵn trong L1 Cache (**Cache Hit** — siêu nhanh!).
+- Nếu vòng lặp nhảy cách quãng lớn (`stride = 1024`), mỗi lần đọc đều phải quay ra DRAM kéo cả 64 bytes mới nhưng chỉ xài đúng 4 bytes (**Cache Miss** — lãng phí `93.75%` băng thông LPDDR!).
+
+Đó chính là nguyên nhân tồn tại hai cách sắp xếp tensor ảnh:
+- **`NCHW` (PyTorch mặc định):** lưu hết các pixel của kênh Đỏ (`R`), rồi mới tới kênh Xanh lục (`G`), rồi Xanh lam (`B`).
+- **`NHWC` (Android NEON / GPU / NPU):** lưu `[R, G, B]` của cùng 1 pixel nằm **kề nhau** — giúp phép tích chập `1×1` (pointwise convolution) cộng dồn theo chiều kênh `C` đọc trọn 1 đường thẳng liên tiếp trên Cache Line và đẩy thẳng vào thanh ghi SIMD!
+
+## 4. Đồ thị Tính toán (`Computation Graph` / `DAG`) & Trình biên dịch (`Compiler Lowering`)
+
+Một mô hình Deep Learning thực chất là một **Đồ thị có hướng không chu trình (`DAG` — Directed Acyclic Graph)**:
+- **Node (Đỉnh):** một phép toán (*operator*), ví dụ `Conv2d`, `BatchNorm`, `ReLU`, `MatMul`.
+- **Edge (Cạnh):** một `Tensor` dữ liệu chảy từ đầu ra của node trước sang đầu vào của node sau.
+
+### 4.1 Dynamic Graph (`Eager`) vs Static Graph (`IR`)
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
+flowchart TB
+    subgraph EAGER["Chế độ Eager (PyTorch train · 3 lượt ghi/đọc DRAM)"]
+        direction LR
+        X1["Tensor x"]:::io --> OP1["1. Conv2d"]:::core --> T1["Ghi t1 ra RAM"]:::danger --> OP2["2. BatchNorm"]:::core --> T2["Ghi t2 ra RAM"]:::danger --> OP3["3. ReLU"]:::core --> Y1["Tensor y"]:::io
+    end
+    subgraph STATIC["Chế độ Static IR + Fusion (Android inference · 1 lượt duy nhất)"]
+        direction LR
+        X2["Tensor x"]:::io --> FUSED["FusedConvRelu<br/>(BN đã gộp vào W, b · ReLU chạy ngay trong thanh ghi!)"]:::state --> Y2["Tensor y"]:::io
+    end
+
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
+    classDef danger fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#881337
+    style EAGER fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style STATIC fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+```
+
+- **Dynamic Graph (`Define-by-Run`, PyTorch mặc định):** Python chạy từng dòng code, mỗi lệnh gọi ngay kernel tương ứng. Rất tiện khi nghiên cứu (`print(x.shape)`, đặt `if/else` tùy ý), nhưng **không thể gộp nhiều toán tử lại với nhau** vì hệ thống không biết dòng code kế tiếp sẽ làm gì!
+- **Static Graph (`Define-and-Run`, ONNX / LiteRT / ExecuTorch `.pte`):** Toàn bộ DAG được chụp trước (*graph capture*) thành một **Biểu diễn trung gian (`IR` — Intermediate Representation)**. Khi nhìn thấy cả bức tranh toàn cục, compiler làm được 3 tối ưu then chốt cho di động:
+  1. **Operator Fusion (Gộp toán tử):** Gộp `Conv + BatchNorm + ReLU` thành 1 kernel duy nhất, xóa sạch 2 lượt ghi/đọc tensor trung gian `t1, t2` ra DRAM.
+  2. **Static Memory Planning (Lập lịch bộ nhớ tĩnh):** Biết trước thời điểm mỗi tensor được tạo và lần cuối nó được đọc (*liveness interval*), nên cấp phát 1 vùng nhớ cố định (*arena*) và tái sử dụng lại bộ nhớ của tensor cũ cho tensor mới.
+  3. **Graph Partitioning & Lowering:** Cắt đồ thị thành các cụm (*subgraphs*) phù hợp để đẩy xuống NPU/GPU, đồng thời hạ bậc (*lower*) toán tử bậc cao xuống mã máy cụ thể (NEON / QNN / Vulkan).
+
+### 4.2 Bộ nhớ ảo (`Virtual Memory`), Trang nhớ (`Page`) & `mmap()`
+
+Hệ điều hành Linux/Android không quản lý RAM theo từng byte lẻ mà chia thành từng **trang nhớ cố định (`OS Page`)** kích thước **`4 KB`** (cũ) hoặc **`16 KB`** (Android 15+):
+- Khi nạp file model nặng `500 MB` bằng **`malloc()` + `read()`**, OS phải cấp `500 MB` RAM vật lý "bẩn" (*anonymous dirty memory*) ngay lập tức — nếu thiếu RAM, OS không thể tự giải phóng vùng này mà phải tắt luôn ứng dụng (`lmkd`).
+- Khi nạp bằng **`mmap()` (Memory-Mapped File)**, OS chỉ ánh xạ địa chỉ ảo của tiến trình trực tiếp vào file trên đĩa Flash. Trang nào thực sự được đọc mới nạp vào RAM (*demand paging*), và khi thiếu RAM, OS có thể âm thầm bỏ các trang sạch đó đi rồi nạp lại sau — không cần tắt app!
+
+## 5. Thực hành: Kiểm chứng Số học `FP16`, `Spatial Locality` & Biểu đồ Nền tảng
+
+### 5.1 Kiểm chứng `FP16 Overflow/Underflow` & Tốc độ truy cập `Contiguous` vs `Strided`
+
+**Điểm cần chú ý trước khi chạy:** Quan sát giá trị `70,000` và `1e-8` khi ép sang `float16`, và so sánh tốc độ cộng trên ma trận `2048 × 2048` khi duyệt liên tiếp theo hàng (`stride = 1`) so với nhảy cóc theo cột (`stride = 2048`).
+
+```{python}
+import time
+import numpy as np
+
+# 1. Kiểm chứng dải động FP32 vs FP16
+f32 = np.finfo(np.float32)
+f16 = np.finfo(np.float16)
+print(f"FP32: max={f32.max:.2e} | tiny={f32.tiny:.2e} | eps={f32.eps:.2e}")
+print(f"FP16: max={f16.max:.1f}    | tiny={f16.tiny:.2e} | eps={f16.eps:.2e}")
+
+with np.errstate(over="ignore"):
+    overflow_val = np.float16(70000.0)
+underflow_val = np.float16(1e-8)
+print(f"FP16(70000.0) = {overflow_val} (OVERFLOW!) | FP16(1e-8) = {underflow_val} (UNDERFLOW -> 0.0!)")
+
+# 2. Kiểm chứng Spatial Locality (Cache Line 64 B) trên mảng 2D C-contiguous (row-major)
+rng = np.random.default_rng(42)
+mat = rng.normal(0.0, 1.0, size=(2048, 2048)).astype(np.float32)
+
+t0 = time.perf_counter()
+acc_row = sum(float(mat[i, :].sum()) for i in range(512))  # Đọc lát cắt hàng liên tiếp (stride = 4 B -> Cache Hit)
+row_ms = (time.perf_counter() - t0) * 1e3
+
+t0 = time.perf_counter()
+acc_col = sum(float(mat[:, j].sum()) for j in range(512))  # Đọc lát cắt cột nhảy cóc (stride = 8,192 B -> Cache Miss)
+col_ms = (time.perf_counter() - t0) * 1e3
+
+print(f"\n512 slices trên ma trận 2048x2048 FP32 (strides={mat.strides} bytes):")
+print(f"  Contiguous row slices (stride=4 B)    : {row_ms:.3f} ms")
+print(f"  Strided column slices (stride=8192 B) : {col_ms:.3f} ms (chậm hơn {col_ms / max(row_ms, 1e-6):.1f}×)")
+```
+
+### 5.2 Biểu đồ trực quan: Chi phí Năng lượng Phần cứng & Cấu trúc Bit các Định dạng Số
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ Tháp năng lượng & Cấu trúc bit"
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_android.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 4.3), gridspec_kw={"width_ratios": [1.15, 1.05]})
+
+# Panel 1: Horowitz (2014) 45nm energy hierarchy (log scale)
+ops = [
+    "INT8 Add\n(8-bit)",
+    "INT8 MAC\n(8-bit)",
+    "FP16 MAC\n(16-bit)",
+    "FP32 MAC\n(32-bit)",
+    "SRAM Read\n(32 KB)",
+    "LPDDR DRAM\n(64-bit)",
+]
+energies_pj = [0.03, 0.2, 1.1, 3.7, 20.0, 2000.0]
+bar_cols = [PALETTE["emerald"], PALETTE["teal"], PALETTE["sky"], PALETTE["blue"], PALETTE["amber"], PALETTE["rose"]]
+y = np.arange(len(ops))
+bars = ax1.barh(y, energies_pj, height=0.58, color=bar_cols, alpha=0.92)
+ax1.set_xscale("log")
+ax1.set_xlim(0.01, 2.5e4)
+for bar, val in zip(bars, energies_pj, strict=True):
+    lbl = f"{val:g} pJ"
+    ax1.text(val * 1.35, bar.get_y() + bar.get_height() / 2, lbl, va="center", ha="left", fontsize=7.9, fontweight="bold", color=PALETTE["navy"])
+ax1.set_yticks(y)
+ax1.set_yticklabels(ops, fontsize=8.1, fontweight="bold")
+add_badge(ax1, "Đọc DRAM đắt gấp\n~10,000× INT8 MAC!", x=0.97, y=0.12, color=PALETTE["rose"], va="bottom")
+style_axes(
+    ax1,
+    title="Chi phí năng lượng phần cứng (Horowitz, 2014)",
+    subtitle="Thang log (pJ) · Di chuyển dữ liệu tốn pin hơn tính toán rất nhiều",
+    xlabel="Năng lượng tiêu thụ (picojoules, thang log)",
+    grid_axis="x",
+)
+
+# Panel 2: Bit layout comparison (Sign / Exponent / Mantissa / Integer)
+formats = ["INT4\n(4 bit)", "INT8\n(8 bit)", "FP16\n(16 bit)", "BF16\n(16 bit)", "FP32\n(32 bit)"]
+sign_b = np.array([1, 1, 1, 1, 1])
+exp_b = np.array([0, 0, 5, 8, 8])
+mant_b = np.array([0, 0, 10, 7, 23])
+int_b = np.array([3, 7, 0, 0, 0])
+yf = np.arange(len(formats))
+
+ax2.barh(yf, sign_b, height=0.55, color=PALETTE["rose"], label="Sign (1b)")
+ax2.barh(yf, exp_b, left=sign_b, height=0.55, color=PALETTE["amber"], label="Exponent (dải động)")
+ax2.barh(yf, mant_b, left=sign_b + exp_b, height=0.55, color=PALETTE["blue"], label="Mantissa (độ mịn)")
+ax2.barh(yf, int_b, left=sign_b + exp_b + mant_b, height=0.55, color=PALETTE["teal"], label="Integer payload")
+
+totals = sign_b + exp_b + mant_b + int_b
+notes = ["[-8, 7]", "[-128, 127]", "max 65,504", "dải = FP32", "chuẩn train"]
+for yi, tot, note in zip(yf, totals, notes, strict=True):
+    ax2.text(tot + 0.8, yi, f"{tot}b · {note}", va="center", ha="left", fontsize=7.8, fontweight="bold", color=PALETTE["navy"])
+
+ax2.set_yticks(yf)
+ax2.set_yticklabels(formats, fontsize=8.2, fontweight="bold")
+ax2.set_xlim(0, 44)
+style_axes(
+    ax2,
+    title="Cấu trúc bit: Dấu phẩy động vs Số nguyên",
+    subtitle="BF16 giữ 8 bit số mũ như FP32; FP16 chỉ có 5 bit nên dễ tràn",
+    xlabel="Số bit trên mỗi tham số",
+    grid_axis="x",
+)
+ax2.legend(fontsize=7.3, loc="lower right")
+fig.tight_layout(w_pad=2.2)
+plt.show()
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Module 00)
+1. **1 phép `MAC` = 2 FLOPs**, nhưng **1 lần đọc DRAM tốn năng lượng gấp hàng nghìn lần 1 phép `MAC`** (Horowitz, 2014).
+2. **CPU** linh hoạt rẽ nhánh, **GPU** mạnh song song dữ liệu (`SIMT`), **NPU** dùng **Systolic Array + SRAM** để tái sử dụng trọng số mà ít chạm DRAM.
+3. **`FP16` chỉ lên tối đa `65,504` và dễ `underflow` dưới `6.10e-5`** — luôn cẩn thận khi tính norm hoặc scale lượng tử hóa bằng FP16.
+4. **RAM là mảng 1 chiều đọc theo Cache Line 64 B** ⇒ truy cập liên tiếp (`NHWC` cho mobile) và **Static Graph + Operator Fusion** giúp cắt giảm mạnh số lượt chạm DRAM.
+:::
+
+## 6. Bài tập tự kiểm tra
+
+1. **Tính tay `SIMD`:** Một thanh ghi ARM NEON rộng `128 bit`. Một lệnh vector đơn có thể nhân đồng thời bao nhiêu phần tử `FP32`, `FP16`, và `INT8`?
+2. **Biểu diễn số:** Tại sao khi huấn luyện LLM người ta ưu tiên **`BF16`** hơn **`FP16`** dù cả hai đều chiếm đúng `16 bit`?
+3. **Đồ thị tính toán:** Một khối mạng gồm `Conv → BatchNorm → ReLU` với tensor đầu ra mỗi bước kích thước `2 MiB`. Nếu chạy ở chế độ **Eager** (không gộp), tổng lưu lượng đọc/ghi DRAM cho các tensor trung gian (chưa tính trọng số) lớn hơn bao nhiêu lần so với khi compiler đã **fuse** thành 1 kernel duy nhất?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. `FP32` (`32 bit`): `128 / 32 = 4` phần tử; `FP16` (`16 bit`): `8` phần tử; `INT8` (`8 bit`): `16` phần tử.
+2. `BF16` giữ nguyên **`8 bit` Exponent** như `FP32` (dải giá trị tới `3.39 × 10^38`), nên gradient không bị `overflow` ở ngưỡng `65,504` hay `underflow` về `0` như `FP16` (vốn chỉ có `5 bit` Exponent).
+3. Ở chế độ **Eager**, ngoài lần đọc `x` (`2 MiB`) và ghi `y` (`2 MiB`), hệ thống phải ghi rồi đọc lại `t1` (`+4 MiB`) và `t2` (`+4 MiB`) ⇒ tổng **`12 MiB`**. Khi **fuse** thành 1 kernel duy nhất, `t1` và `t2` nằm ngay trong thanh ghi/L1 Cache, chỉ tốn **`4 MiB`** (đọc `x` + ghi `y`) — **giảm `3×` lưu lượng DRAM**!
+</details>
+
+**Bước tiếp theo:** Sau khi nắm vững phần cứng cơ bản, cấu trúc bit và khái niệm đồ thị tính toán, hãy sang **[Module 01 — Phần cứng Di động, Roofline & Giới hạn Vật lý của Bộ nhớ](01-mobile-silicon-roofline.qmd)** để lượng hóa chính xác giới hạn tốc độ (`tok/s`) trên 3 phân khúc điện thoại Android!
+
+## 7. Tài liệu tham khảo
+
+- Hennessy, J. L., & Patterson, D. A. (2019). *Computer Architecture: A Quantitative Approach* (6th ed.). Morgan Kaufmann.
+- Horowitz, M. (2014). *1.1 Computing's Energy Problem (and what we can do about it)*. IEEE ISSCC 2014.
+- IEEE Std 754-2008 / 754-2019 — *IEEE Standard for Floating-Point Arithmetic*.
+- Chen, T., Moreau, T., Jiang, Z., et al. (2018). *TVM: An Automated End-to-End Optimizing Compiler for Deep Learning*. OSDI 2018.

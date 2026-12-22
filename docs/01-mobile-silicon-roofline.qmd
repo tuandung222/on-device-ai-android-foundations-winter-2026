@@ -3,7 +3,7 @@ title: "Module 01 — Phần cứng Di động, Roofline & Giới hạn Vật l�
 subtitle: "SoC không đồng nhất (heterogeneous SoC), băng thông LPDDR, chi phí năng lượng khi di chuyển dữ liệu và giới hạn tản nhiệt thụ động 2.5–5 W"
 ---
 
-> **Trình độ** nền tảng–trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** Python/PyTorch & kiến trúc Transformer cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+> **Trình độ** nền tảng–trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 00](00-hardware-and-graph-foundations.qmd) (Kiến trúc phần cứng & Đồ thị tính toán), PyTorch cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
@@ -100,7 +100,13 @@ $$
 
 ### 2.4 Tại sao tốc độ bền vững (sustained) thấp hơn tốc độ đỉnh (burst)?
 
-Trên điện thoại, chip có thể chạy ở công suất cao trong `20–45` giây đầu (tốc độ **burst**) nhờ quán tính nhiệt của khung máy. Sau đó, cảm biến nhiệt chạm ngưỡng an toàn và OS giảm xung nhịp CPU/GPU/NPU để kéo công suất về mức **sustained** (`2.5–5.0 W`).
+Về mặt vật lý bán dẫn, công suất động của chip tỷ lệ thuận với điện dung chuyển mạch $C$, bình phương điện áp $V$, và tần số xung nhịp $f$:
+
+$$
+P_{\text{dynamic}} = \alpha \cdot C \cdot V^2 \cdot f
+$$
+
+Vì điện áp hoạt động $V$ phải tăng gần tuyến tính theo tần số $f$ để mạch ổn định, công suất tiêu thụ thực tế tăng gần theo **lập phương của xung nhịp ($P \propto f^3$)**. Do đó, điện thoại chỉ có thể chạy ở xung đỉnh (**burst**) trong khoảng `20–45` giây đầu nhờ nhiệt dung của khung máy. Ngay khi cảm biến chạm ngưỡng an toàn nhiệt độ vỏ máy (~`40–43 °C`), hệ điều hành Android lập tức hạ tần số và điện áp (*DVFS — Dynamic Voltage and Frequency Scaling*) để kéo công suất về ngưỡng tản nhiệt thụ động **sustained (`2.5–5.0 W`)**. Hiểu phương trình $P \propto V^2 f$ giúp bạn thấy vì sao chạy nhẹ hơn một chút (`2–4` threads thay vì ép `8` threads) thường cho tốc độ **trung bình 5 phút cao hơn** so với cố chạy hết công suất rồi bị hạ xung đột ngột!
 
 ::: {.callout-warning}
 ## Ba bẫy tính toán Roofline phổ biến nhất trên Android

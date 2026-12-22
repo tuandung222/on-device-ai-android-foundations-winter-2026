@@ -8,7 +8,9 @@ Giáo trình tiếng Việt cô đọng, kèm code thực thi kiểm chứng dà
 - **Từ điển thuật ngữ (51 mục):** https://tuandung222.github.io/on-device-ai-android-foundations-winter-2026/glossary.html
 - **Tác giả:** `tuandung222`
 
-## Cấu trúc 9 Module
+## Cấu trúc 10 Module (00–09)
+
+0. **Nền tảng Kiến trúc Phần cứng, Biểu diễn Số & Đồ thị Tính toán** — Dành cho kỹ sư có nền tảng Deep Learning & toán cơ bản: `MAC`/`SIMD`, Tháp bộ nhớ (`Registers → Cache → SRAM → LPDDR`), CPU vs GPU vs NPU (`Systolic Array`), cấu trúc bit `FP32`/`BF16`/`FP16`/`INT8`/`INT4`, `1D Memory` & `Cache Line 64 B`, và `Computation Graph (DAG)` + `Operator Fusion`.
 
 1. **Phần cứng Di động, Roofline & Giới hạn Vật lý của Bộ nhớ** — SoC không đồng nhất (`heterogeneous SoC`), LPDDR, năng lượng Horowitz (2014), Mô hình Roofline (theo băng thông hiệu dụng), `effective_bpw`, và 6 cấu hình SLM thật (`SmolLM2`, `Qwen2.5`, `Gemma-3`).
 2. **Graph Capture, Lowering & Định dạng Nhị phân** — `torch.export` + `Dim`, `Conv+BN` fusion, `NCHW↔NHWC`, Static Memory Arena, Fallback ping-pong & `mmap()`.
@@ -25,7 +27,7 @@ Giáo trình tiếng Việt cô đọng, kèm code thực thi kiểm chứng dà
 ```text
 on-device-ai-android-foundations-winter-2026/
 ├── _quarto.yml, index.qmd, syllabus.qmd, glossary.qmd, styles.css
-├── docs/                  # 9 bài giảng chuyên sâu (Python chunks thực thi trong pytest)
+├── docs/                  # 10 bài giảng chuyên sâu (00–09, Python chunks thực thi trong pytest)
 ├── slides/                # 5 bộ slide Reveal.js kèm biểu đồ/Mermaid & speaker notes
 ├── labs/                  # 4 bài lab độc lập chạy trên CPU
 ├── src/edge_android/      # Toolkit Python (11 module, không phụ thuộc gói nặng như scipy)

@@ -23,7 +23,7 @@ website:
       - text: "Giáo trình"
         href: syllabus.qmd
       - text: "Bài giảng"
-        href: docs/01-mobile-silicon-roofline.qmd
+        href: docs/00-hardware-and-graph-foundations.qmd
       - text: "Slides"
         href: slides/index.qmd
       - text: "Dev & Giả lập"
@@ -35,8 +35,9 @@ website:
     contents:
       - index.qmd
       - syllabus.qmd
-      - section: "9 Module bài giảng"
+      - section: "10 Module bài giảng (00–09)"
         contents:
+          - docs/00-hardware-and-graph-foundations.qmd
           - docs/01-mobile-silicon-roofline.qmd
           - docs/02-graph-lowering-formats.qmd
           - docs/03-quantization-engineering.qmd

@@ -1,19 +1,20 @@
 ---
 title: "Giáo trình chi tiết (Syllabus)"
-subtitle: "Lộ trình 9 module (~23 giờ đọc + thực hành) từ Python/PyTorch đến triển khai Android"
+subtitle: "Lộ trình 10 module (~25 giờ đọc + thực hành) từ nền tảng Deep Learning & toán cơ bản đến triển khai Android"
 ---
 
 ::: {.callout-tip}
 ## Gợi ý thứ tự học (Không cần mua điện thoại Android!)
-- **Các module 01–05:** Chỉ cần Python (`uv sync`) trên laptop macOS, Linux hoặc Windows.
+- **Các module 00–05:** Chỉ cần Python (`uv sync`) trên laptop macOS, Linux hoặc Windows. Nếu chưa học sâu về Kiến trúc Máy tính hay Compiler, hãy bắt đầu từ **[Module 00](docs/00-hardware-and-graph-foundations.qmd)**.
 - **Muốn cài máy ảo AVD 16 KB & chạy thử `edge_cli_smoke` sớm?** Đọc **[Module 09](docs/09-dev-workflow-and-emulators.qmd)** ngay trước khi vào Module 06.
 - **Tra cứu thuật ngữ bất cứ lúc nào:** **[Từ điển 51 thuật ngữ](glossary.qmd)**.
 :::
 
-## Cấu trúc 9 Module
+## Cấu trúc 10 Module (00–09)
 
 | Module | Tên bài giảng | Thời lượng | Trọng tâm kỹ thuật | Thực hành / Deliverable |
 | --- | --- | ---: | --- | --- |
+| **00** | [Nền tảng Kiến trúc Phần cứng, Biểu diễn Số & Đồ thị Tính toán](docs/00-hardware-and-graph-foundations.qmd) | ~2.0 h | `MAC`/`SIMD`, Tháp bộ nhớ, CPU/GPU/NPU (`Systolic Array`), `FP32`/`BF16`/`FP16`/`INT8`/`INT4`, `1D Memory` & `Cache Line`, `DAG` & `Operator Fusion` | Kiểm chứng `FP16` overflow/underflow & `Spatial Locality` |
 | **01** | [Phần cứng Di động, Roofline & Giới hạn Vật lý của Bộ nhớ](docs/01-mobile-silicon-roofline.qmd) | ~2.5 h | SoC không đồng nhất (`heterogeneous SoC`), LPDDR, chi phí năng lượng theo Horowitz (2014), Mô hình Roofline (theo băng thông hiệu dụng), `effective_bpw` | `labs/lab01_roofline_and_graph_fusion.py` |
 | **02** | [Graph Capture, Lowering & Định dạng Nhị phân](docs/02-graph-lowering-formats.qmd) | ~2.5 h | `torch.export` + `Dim`, `Conv+BN` fusion, `NCHW↔NHWC`, Memory Arena, CPU Fallback, `mmap` | `labs/lab01_roofline_and_graph_fusion.py` |
 | **03** | [Kỹ thuật Lượng tử hóa (Quantization)](docs/03-quantization-engineering.qmd) | ~3.0 h | `SQNR`, Affine INT8, `cross-terms`, Group-wise INT4, SmoothQuant, Calibration, STE, QDQ | `labs/lab03_quantization_smoothquant_ort.py` |

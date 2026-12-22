@@ -3,7 +3,7 @@ title: "Module 02 — Graph Capture, Lowering & Định dạng Nhị phân"
 subtitle: "torch.export, ONNX IR, Conv+BN fusion, Static Memory Planning, Layout NCHW↔NHWC, Partitioning & mmap"
 ---
 
-> **Trình độ** trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 01](01-mobile-silicon-roofline.qmd), PyTorch cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
+> **Trình độ** trung cấp · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Module 00](00-hardware-and-graph-foundations.qmd)–[01](01-mobile-silicon-roofline.qmd), PyTorch cơ bản · **Tra cứu nhanh** [Từ điển thuật ngữ](../glossary.qmd)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
@@ -62,8 +62,12 @@ $$
 
 ### 2.3 Bố cục bộ nhớ `NCHW` ↔ `NHWC` & Liveness Memory Planning
 
-- **Tại sao `ENABLE_ALL` lại chèn thêm node `Transpose`?** PyTorch mặc định lưu tensor ảnh theo **`NCHW`** (tất cả pixel kênh R nằm liền nhau). Ngược lại, **NEON / GPU / NPU di động** ưu tiên **`NHWC`** (các kênh `R, G, B` của cùng 1 pixel nằm kề nhau để đọc dữ liệu liên tiếp và tính tích vô hướng theo chiều channel ngay trong một lệnh vector SIMD!). Khi chuyển layout ở biên đồ thị, compiler chèn `Transpose` để phần thân bên trong chạy liền mạch.
-- **Static Memory Planning (Arena reuse):** Vì đồ thị tĩnh biết trước thời điểm sinh và chết (**liveness interval**) của mọi tensor trung gian, runtime chỉ cần cấp phát **một vùng nhớ liên tục duy nhất (arena)** và tái sử dụng lại offset của tensor `A` cho tensor `C` ngay sau khi `B` đọc xong `A` — loại bỏ hoàn toàn `malloc/free` lúc inference.
+Như đã trình bày ở [Module 00](00-hardware-and-graph-foundations.qmd), RAM vật lý là một mảng byte 1 chiều được CPU nạp từng khối **Cache Line `64 B`**. Với tensor ảnh kích thước $(N, C, H, W)$:
+- Theo bố cục **`NCHW`**, địa chỉ phần tử $(n, c, h, w)$ là `((n·C + c)·H + h)·W + w` — các kênh khác nhau của cùng 1 pixel nằm cách nhau tới `H × W` phần tử.
+- Theo bố cục **`NHWC`**, địa chỉ là `((n·H + h)·W + w)·C + c` — toàn bộ các kênh của cùng 1 pixel nằm **liền kề nhau**, giúp phép nhân tích chập theo chiều kênh đọc trọn một đường thẳng liên tiếp trên Cache Line và đẩy thẳng vào thanh ghi SIMD NEON/NPU. Đó là lý do ở mức tối ưu `ENABLE_ALL`, compiler chèn một cặp node `Transpose` ở biên đồ thị để phần thân bên trong chạy hoàn toàn trên `NHWC`.
+
+**Cơ chế Static Memory Planning (tái sử dụng bộ nhớ qua Liveness Interval):**  
+Giả sử một mạng tuần tự có 5 tensor trung gian `t1 → t2 → t3 → t4 → t5`, mỗi tensor nặng `2 MiB`. Nếu cấp phát riêng lẻ từng tensor bằng `malloc()`, tổng bộ nhớ đỉnh là **`10 MiB`**. Nhưng vì đồ thị tĩnh biết trước chính xác **khoảng sống (*liveness interval*)** của từng tensor — ví dụ ngay sau khi node `op2` tính xong `t2` từ `t1`, bộ nhớ của `t1` không bao giờ được đọc lại nữa — trình biên dịch chỉ cần cấp phát **một vùng nhớ liên tục duy nhất (`Arena`) kích thước đúng `4 MiB`** (hai ngăn `2 MiB` luân phiên nhau: `t1, t3, t5` dùng ngăn A; `t2, t4` dùng ngăn B), giảm **`60%` RAM đỉnh** và loại bỏ hoàn toàn chi phí `malloc/free` lúc inference!
 
 ### 2.4 Cái bẫy phân mảnh đồ thị (NPU ↔ CPU Fallback Ping-Pong)
 

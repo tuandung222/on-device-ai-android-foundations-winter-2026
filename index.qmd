@@ -16,9 +16,9 @@ Triển khai một mô hình nhỏ (vision/audio) hay Small Language Model (SLM,
 %%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
-    subgraph S1["Giai đoạn 1 · Phần cứng, Đồ thị & Lượng tử hóa (Module 01–03)"]
+    subgraph S1["Giai đoạn 1 · Nền tảng Phần cứng, Đồ thị & Lượng tử hóa (Module 00–03)"]
         direction LR
-        M1["01 · Silicon & Roofline<br/>LPDDR · 2.5–5 W · Năng lượng"]:::io --> M2["02 · Graph & Formats<br/>torch.export · Fusion · mmap"]:::core --> M3["03 · Quantization<br/>INT32 · SmoothQuant · QDQ"]:::core
+        M0["00 · Nền tảng Phần cứng & DAG<br/>MAC/SIMD · SRAM/DRAM · FP16/INT · IR"]:::io --> M1["01 · Silicon & Roofline<br/>LPDDR · 2.5–5 W · DVFS"]:::io --> M2["02 · Graph & Formats<br/>torch.export · Fusion · mmap"]:::core --> M3["03 · Quantization<br/>+6.02 dB · INT32 · SmoothQuant · QDQ"]:::core
     end
     subgraph S2["Giai đoạn 2 · Runtime 2026 & Hệ thống SLM (Module 04–05)"]
         direction LR
@@ -48,7 +48,7 @@ flowchart TB
 
 ## Tài nguyên trong repo
 
-- **9 module bài giảng** (`docs/01`–`09`) — mỗi bài có ẩn dụ trực quan, ví dụ tính tay, code thực thi được kiểm chứng tự động qua CI, biểu đồ có chú thích, **Cheat Sheet** cuối bài, và bài tập tự kiểm tra kèm đáp án ẩn/mở.
+- **10 module bài giảng** (`docs/00`–`09`, bắt đầu từ **[Module 00 — Nền tảng Phần cứng & Đồ thị](docs/00-hardware-and-graph-foundations.qmd)** dành cho người chỉ có nền tảng Deep Learning & toán cơ bản) — mỗi bài trình bày mạch lạc từ nguyên lý toán học đến ví dụ tính tay, code thực thi được kiểm chứng qua CI, biểu đồ 2 panel sắc nét, **Cheat Sheet**, và bài tập tự kiểm tra kèm đáp án ẩn/mở.
 - **5 bộ slide Reveal.js** ([Slides](slides/index.qmd)) có biểu đồ/sơ đồ 2 cột và ghi chú giảng viên (speaker notes).
 - **Từ điển phân nhóm** ([Glossary](glossary.qmd)) gồm **`51` thuật ngữ** phần cứng, SLM, Android OS & NDK.
 - **Báo cáo Release Gate tự động** ([Latest Release Gate](reports/latest-release-gate.qmd)) — áp dụng cơ chế fail-closed (không đạt tiêu chí kiểm duyệt là chặn phát hành), tự động tạo lại (regenerate) mỗi lần push lên `main`.
