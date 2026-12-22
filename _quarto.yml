@@ -10,7 +10,7 @@ project:
     - glossary.qmd
 
 website:
-  title: "On-Device AI trên Android — Smol Models & SLMs"
+  title: "On-Device AI trên Android - Smol Models & SLMs"
   site-url: "https://tuandung222.github.io/on-device-ai-android-foundations-winter-2026/"
   repo-url: "https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026"
   repo-actions: [source, issue]

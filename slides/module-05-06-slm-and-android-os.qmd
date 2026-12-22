@@ -1,5 +1,5 @@
 ---
-title: "Slide 03 — SLM KV-Cache & Android OS / NDK"
+title: "Slide 03: SLM KV-Cache & Android OS / NDK"
 subtitle: "Module 05 & 06 · On-Device AI trên Android"
 format:
   revealjs:
@@ -45,7 +45,7 @@ plt.show()
 
 | Chiến lược (`seq_len = 96`) | Allocs | Bytes copied | Buffer |
 | --- | ---: | ---: | ---: |
-| `naive` recompute | `192` | `0` (nhưng `4,656` proj!) | — |
+| `naive` recompute | `192` | `0` (nhưng `4,656` proj!) | - |
 | `dynamic_concat` | `192` | **`595,968 B`** | Động |
 | `static_fp32` | **`2`** | **`0 B`** | `12,288 B` |
 | `static_int8` (FP16/head scale) | **`4`** | **`0 B`** | **`3,840 B`** (`62.5%` vs FP16, `46.13 dB`) |

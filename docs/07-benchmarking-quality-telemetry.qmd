@@ -1,5 +1,5 @@
 ---
-title: "Module 07 — Benchmark, Kiểm soát Suy giảm Chất lượng & Telemetry"
+title: "Module 07: Benchmark, Kiểm soát Suy giảm Chất lượng & Telemetry"
 subtitle: "Cold vs Warm, Đường cong nhiệt, Đảo nhãn Top-1 sát nút, Cấu hình Perfetto, Đánh giá tiếng Việt & Release Gate"
 ---
 
@@ -235,7 +235,7 @@ fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 
-**Kết quả rút ra:** Đừng bao giờ thiết kế trải nghiệm người dùng (UX) dựa trên tốc độ đỉnh (`burst`) `18.0 tok/s` — sau 45s nhiệt tăng, tốc độ bền vững `p05` tụt **`41.9%`** xuống **`10.46 tok/s`**.
+**Kết quả rút ra:** Đừng bao giờ thiết kế trải nghiệm người dùng (UX) dựa trên tốc độ đỉnh (`burst`) `18.0 tok/s` - sau 45s nhiệt tăng, tốc độ bền vững `p05` tụt **`41.9%`** xuống **`10.46 tok/s`**.
 
 ::: {.callout-warning}
 ## Giới hạn thực tế khi benchmark trên laptop (tránh ngộ nhận)
@@ -243,9 +243,9 @@ Số đo trên CPU laptop/CI **chỉ dùng để phát hiện mức suy giảm h
 :::
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 07)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 07)
 1. **Luôn tách `Cold init` khỏi `Warm p50 / p95 / p99`.**
-2. **Đo bền vững 5 phút không cắm sạc** — tốc độ burst 10s thường cao hơn thực tế `30–45%`.
+2. **Đo bền vững 5 phút không cắm sạc** - tốc độ burst 10s thường cao hơn thực tế `30–45%`.
 3. **Không tin mỗi `cosine_sim`:** kiểm tra **đảo nhãn top-1 ở mẫu sát nút (near-tie flip)**, JSON schema validity, và dấu tiếng Việt NFC (`hóa`/`hòa`).
 4. **Telemetry không chứa PII:** tuyệt đối không ghi raw prompt lên server.
 :::
@@ -264,11 +264,11 @@ Số đo trên CPU laptop/CI **chỉ dùng để phát hiện mức suy giảm h
 3. (a) Bật **shader/delegate serialization cache** xuống disk cho các lần mở sau; (b) **Warm-up bất đồng bộ** ngoài Main Thread khi user vào màn hình chat (hoặc chạy tạm nhánh CPU trong lúc shader GPU đang compile).
 </details>
 
-**Bước tiếp theo:** Ghép toàn bộ 7 module thành **pipeline CI fail-closed** và báo cáo kiểm duyệt phát hành ở **[Module 08 — Capstone: Android Release Bundle](08-capstone-android-release-bundle.qmd)**.
+**Bước tiếp theo:** Ghép toàn bộ 7 module thành **pipeline CI fail-closed** và báo cáo kiểm duyệt phát hành ở **[Module 08: Capstone: Android Release Bundle](08-capstone-android-release-bundle.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
-- Perfetto Documentation — *System Tracing for Android Performance Analysis* (`ui.perfetto.dev`).
-- Android Developers — *Inspecting App Memory (`dumpsys meminfo`)* & *Monitoring Thermal Status (`dumpsys thermalservice`)*.
-- Qualcomm AI Hub Documentation — *On-Device Profiling on Snapdragon Hardware*.
+- Perfetto Documentation - *System Tracing for Android Performance Analysis* (`ui.perfetto.dev`).
+- Android Developers - *Inspecting App Memory (`dumpsys meminfo`)* & *Monitoring Thermal Status (`dumpsys thermalservice`)*.
+- Qualcomm AI Hub Documentation - *On-Device Profiling on Snapdragon Hardware*.
 - Nagel, M., et al. (2021). *A White Paper on Neural Network Quantization*. arXiv:2106.08295.

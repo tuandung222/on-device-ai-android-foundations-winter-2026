@@ -1,5 +1,5 @@
 ---
-title: "Module 03 — Kỹ thuật Lượng tử hóa (Quantization Engineering)"
+title: "Module 03: Kỹ thuật Lượng tử hóa (Quantization Engineering)"
 subtitle: "Từ nền tảng toán học lưới lượng tử, chứng minh +6.02 dB/bit, nhân ma trận INT8→INT32 từng bước đến SmoothQuant, AWQ/GPTQ, Calibration, STE & ORT QDQ"
 ---
 
@@ -16,7 +16,7 @@ Sau bài học này, bạn sẽ không chỉ biết gọi hàm nén mô hình m�
 - Tự chạy và kiểm định **`onnxruntime.quantization`** (Static INT8 QDQ và Dynamic UINT8) trên 64 mẫu đánh giá độc lập.
 :::
 
-*Cầu nối từ Module 00–02:* Ở [Module 00](00-hardware-and-graph-foundations.qmd) và [Module 01](01-mobile-silicon-roofline.qmd), ta đã thấy một phép đọc từ LPDDR tốn năng lượng gấp hàng nghìn lần phép nhân MAC, và pha decode của SLM luôn bị chặn bởi băng thông bộ nhớ. Ở [Module 02](02-graph-lowering-formats.qmd), ta đã gộp sạch đồ thị để xóa các lượt đọc/ghi thừa. Bước tiếp theo mang lại hiệu quả mạnh nhất là **thu nhỏ trực tiếp kích thước mỗi con số** — từ 32 bit (`FP32`) xuống 8 bit (`INT8`, nhỏ hơn `4×`) hoặc 4 bit (`INT4`, nhỏ hơn `~7.5×`) — để mỗi giây băng thông LPDDR chuyên chở được nhiều tham số hơn gấp nhiều lần.
+*Cầu nối từ Module 00–02:* Ở [Module 00](00-hardware-and-graph-foundations.qmd) và [Module 01](01-mobile-silicon-roofline.qmd), ta đã thấy một phép đọc từ LPDDR tốn năng lượng gấp hàng nghìn lần phép nhân MAC, và pha decode của SLM luôn bị chặn bởi băng thông bộ nhớ. Ở [Module 02](02-graph-lowering-formats.qmd), ta đã gộp sạch đồ thị để xóa các lượt đọc/ghi thừa. Bước tiếp theo mang lại hiệu quả mạnh nhất là **thu nhỏ trực tiếp kích thước mỗi con số** - từ 32 bit (`FP32`) xuống 8 bit (`INT8`, nhỏ hơn `4×`) hoặc 4 bit (`INT4`, nhỏ hơn `~7.5×`) - để mỗi giây băng thông LPDDR chuyên chở được nhiều tham số hơn gấp nhiều lần.
 
 ## 1. Bản chất của Lượng tử hóa: Rời rạc hóa một dải số thực
 
@@ -29,14 +29,14 @@ Một mô hình Transformer chạy `FP16` sinh tiếng Việt rất mạch lạc
 
 Để cảm nhận hiện tượng này ngay lập tức bằng số học tiểu học, hãy xét một vector chỉ có 4 số thực `x = [-0.50, 0.00, 0.25, 1.00]` và ta muốn nén nó về kiểu `INT8` đối xứng (dải số nguyên `[-127, 127]`):
 
-- **Trường hợp phân phối sạch (không có outlier):** Giá trị lớn nhất theo trị tuyệt đối là $\max|x| = 1.00$. Ta chia đều đoạn `[-1.00, 1.00]` thành 254 khoảng bằng nhau, mỗi bậc lưới (gọi là **hệ số tỷ lệ `scale`**) rộng $S = 1.00 / 127 \approx 0.007874$. Khi đó `0.25` được lưu thành số nguyên `round(0.25 / 0.007874) = 32`, và khi giải nén ta thu lại `32 × 0.007874 = 0.25197` — sai số chỉ `0.002` (chưa tới `0.8%`).
-- **Trường hợp thêm đúng 1 outlier `28.0`:** Lúc này $\max|x| = 28.0$, buộc bước lưới phải phình to thành $S = 28.0 / 127 \approx 0.2205$. Con số `0.25` bị làm tròn thô bạo về `1 × 0.2205 = 0.2205` (mất ngay `12%` giá trị!), còn mọi con số nhỏ quanh `0.05` hay `0.08` đều bị làm tròn thành **`0`** — mất trắng thông tin!
+- **Trường hợp phân phối sạch (không có outlier):** Giá trị lớn nhất theo trị tuyệt đối là $\max|x| = 1.00$. Ta chia đều đoạn `[-1.00, 1.00]` thành 254 khoảng bằng nhau, mỗi bậc lưới (gọi là **hệ số tỷ lệ `scale`**) rộng $S = 1.00 / 127 \approx 0.007874$. Khi đó `0.25` được lưu thành số nguyên `round(0.25 / 0.007874) = 32`, và khi giải nén ta thu lại `32 × 0.007874 = 0.25197` - sai số chỉ `0.002` (chưa tới `0.8%`).
+- **Trường hợp thêm đúng 1 outlier `28.0`:** Lúc này $\max|x| = 28.0$, buộc bước lưới phải phình to thành $S = 28.0 / 127 \approx 0.2205$. Con số `0.25` bị làm tròn thô bạo về `1 × 0.2205 = 0.2205` (mất ngay `12%` giá trị!), còn mọi con số nhỏ quanh `0.05` hay `0.08` đều bị làm tròn thành **`0`** - mất trắng thông tin!
 
 Đây chính là nghịch lý cốt lõi của lượng tử hóa: với số lượng mức biểu diễn hữu hạn ($2^b$ mức cho $b$ bit), ta luôn phải đánh đổi giữa **dải động** (chứa được giá trị lớn nhất) và **độ mịn của bước lưới** (giữ sai số làm tròn nhỏ).
 
 ### 1.2 Chứng minh toán học của `SQNR` và quy tắc `+6.02 dB / bit`
 
-Để đo mức độ "sạch" sau khi lượng tử hóa mà không phụ thuộc vào đơn vị hay độ lớn của tensor, kỹ sư xử lý tín hiệu và ML dùng **SQNR** (*Signal-to-Quantization-Noise Ratio* — tỷ số năng lượng tín hiệu gốc trên năng lượng nhiễu sai số $e = x - \hat{x}$):
+Để đo mức độ "sạch" sau khi lượng tử hóa mà không phụ thuộc vào đơn vị hay độ lớn của tensor, kỹ sư xử lý tín hiệu và ML dùng **SQNR** (*Signal-to-Quantization-Noise Ratio* - tỷ số năng lượng tín hiệu gốc trên năng lượng nhiễu sai số $e = x - \hat{x}$):
 
 $$
 \text{SQNR (dB)} = 10 \log_{10}\!\left(\frac{\mathbb{E}[x^2]}{\mathbb{E}[(x - \hat{x})^2]}\right)
@@ -108,8 +108,8 @@ $$
 $$
 
 Hãy nhìn kỹ ý nghĩa hệ thống của từng hạng tử:
-- **Hạng tử 1 ($\sum Q_A Q_B$):** Đây là phép nhân-cộng số nguyên thuần túy. Vì tích của hai số `INT8` lớn nhất là $127 \times 127 = 16{,}129$, chỉ cần cộng dồn qua 3 phần tử là đã tràn `INT16` (`32,767`). Khi $K = 4{,}096$ (rất phổ biến trong Transformer), tổng tối đa đạt `66,064,384` — vẫn nằm rất an toàn trong dải `INT32` ($\pm 2.14 \times 10^9$, mới dùng `~3.08%` dải dương). Đó là lý do mọi phần cứng AI đều thiết kế **bộ cộng dồn `INT32`**.
-- **Hạng tử 2 ($-Z_A \sum Q_B$):** Chỉ phụ thuộc vào trọng số cố định $Q_B$ và hằng số $Z_A$, nên trình biên dịch **tính sẵn một lần duy nhất lúc compile** rồi cộng gộp thẳng vào vector `bias INT32` — chi phí lúc chạy bằng `0`!
+- **Hạng tử 1 ($\sum Q_A Q_B$):** Đây là phép nhân-cộng số nguyên thuần túy. Vì tích của hai số `INT8` lớn nhất là $127 \times 127 = 16{,}129$, chỉ cần cộng dồn qua 3 phần tử là đã tràn `INT16` (`32,767`). Khi $K = 4{,}096$ (rất phổ biến trong Transformer), tổng tối đa đạt `66,064,384` - vẫn nằm rất an toàn trong dải `INT32` ($\pm 2.14 \times 10^9$, mới dùng `~3.08%` dải dương). Đó là lý do mọi phần cứng AI đều thiết kế **bộ cộng dồn `INT32`**.
+- **Hạng tử 2 ($-Z_A \sum Q_B$):** Chỉ phụ thuộc vào trọng số cố định $Q_B$ và hằng số $Z_A$, nên trình biên dịch **tính sẵn một lần duy nhất lúc compile** rồi cộng gộp thẳng vào vector `bias INT32` - chi phí lúc chạy bằng `0`!
 - **Hạng tử 3 ($-Z_B \sum Q_A$):** Phụ thuộc vào dữ liệu đầu vào $Q_A$ thay đổi theo từng ảnh/prompt, nên nếu $Z_B \ne 0$, phần cứng buộc phải chạy thêm một vòng lặp cộng tổng từng hàng của $Q_A$ ngay lúc inference!
 - **Kết luận thiết kế phần cứng:** Chỉ cần ép **trọng số đối xứng ($Z_B = 0$)**, cả hạng tử 3 lẫn hạng tử 4 lập tức biến mất hoàn toàn! Toàn bộ phép nhân ma trận trở về đúng `INT32 GEMM + precomputed bias`.
 
@@ -147,7 +147,7 @@ flowchart TB
 
 Bốn phương pháp chủ lực giải quyết bài toán này theo hai hướng tiếp cận rất rõ ràng:
 
-- **SmoothQuant (Xiao et al., ICML 2023) — Cân bằng độ khó cho `W8A8` với `0` chi phí lúc chạy:**  
+- **SmoothQuant (Xiao et al., ICML 2023) - Cân bằng độ khó cho `W8A8` với `0` chi phí lúc chạy:**  
   Xét lớp tuyến tính $Y = X W^T$. Nếu ta chia mỗi kênh $j$ của activation $X$ cho một hệ số dương $s_j$ và đồng thời nhân kênh tương ứng của trọng số $W$ với đúng $s_j$, kết quả toán học không hề thay đổi:
   $$
   Y = \big(X \cdot \text{diag}(s)^{-1}\big) \cdot \big(W \cdot \text{diag}(s)\big)^T = \hat{X} \hat{W}^T, \qquad
@@ -155,13 +155,13 @@ Bốn phương pháp chủ lực giải quyết bài toán này theo hai hướn
   $$
   Ở đây $\alpha \in [0, 1]$ điều khiển tỷ lệ "gánh" độ khó: $\alpha = 0$ giữ nguyên trọng số (toàn bộ outlier vẫn nằm ở $X$); $\alpha = 1$ làm phẳng hoàn toàn $X$ nhưng lại đẩy toàn bộ gai outlier sang làm méo $W$; còn **$\alpha = 0.5$** chia đều gánh nặng cho cả hai vế. Về mặt triển khai hệ thống, ma trận $\text{diag}(s)^{-1}$ **được nhân gộp thẳng vào hệ số $\gamma$ của lớp `LayerNorm`/`RMSNorm` đứng ngay trước nó** lúc offline, nên khi chạy trên Android **không phát sinh thêm bất kỳ phép tính nào**.
 
-- **AWQ (Lin et al., MLSys 2024) — Bảo vệ ~`1%` trọng số quan trọng cho `W4A16`:**  
+- **AWQ (Lin et al., MLSys 2024) - Bảo vệ ~`1%` trọng số quan trọng cho `W4A16`:**  
   AWQ phát hiện rằng không phải mọi trọng số đều quan trọng như nhau: chỉ khoảng `1%` cột trọng số ứng với những kênh activation có biên độ trung bình lớn quyết định phần lớn độ chính xác của mô hình. Thay vì giữ `1%` trọng số đó ở FP16 (gây phân mảnh bộ nhớ và rất khó tối ưu kernel trên điện thoại), AWQ áp dụng phép nhân phóng đại tương đương (tương tự SmoothQuant nhưng tối ưu theo lưới nhỏ) cho đúng các kênh quan trọng đó trước khi lượng tử hóa toàn bộ về 4-bit đồng nhất.
 
-- **GPTQ (Frantar et al., ICLR 2023) — Bù sai số bằng đạo hàm bậc hai (Hessian):**  
+- **GPTQ (Frantar et al., ICLR 2023) - Bù sai số bằng đạo hàm bậc hai (Hessian):**  
   Khi ép một cột trọng số về lưới `INT4`, ta sinh ra một sai số $\delta w$. GPTQ dùng xấp xỉ ma trận Hessian $H = 2 X^T X$ (tính từ tập calibration nhỏ) để giải bài toán bình phương tối thiểu, tự động điều chỉnh nhẹ các cột trọng số chưa lượng tử hóa còn lại nhằm bù trừ sai số của cột vừa làm tròn, giữ cho đầu ra $X W^T$ gần với bản gốc nhất có thể.
 
-- **SpinQuant (Liu et al., ICLR 2025) — San phẳng outlier bằng phép quay trực giao:**  
+- **SpinQuant (Liu et al., ICLR 2025) - San phẳng outlier bằng phép quay trực giao:**  
   Dựa trên tính chất bất biến của phép nhân trực giao $X W^T = (X R)(R^T W^T)$ với $R R^T = I$, SpinQuant học ma trận quay $R$ để "dàn đều" năng lượng của các kênh outlier sang tất cả các kênh khác. Phân phối sau quay trở nên gần giống phân phối chuẩn đều, giúp nén sâu cả trọng số, activation lẫn KV-cache xuống 4-bit mà ít mất độ chính xác.
 
 ## 5. Quy trình PTQ Calibration vs QAT (và Straight-Through Estimator)
@@ -172,14 +172,14 @@ Trong **PTQ (Post-Training Quantization)**, ta không huấn luyện lại mô h
 
 1. **Min-Max:** Lấy đúng giá trị nhỏ nhất và lớn nhất quan sát được. Ưu điểm là tính tức thì, không bao giờ cắt ngọn (`clipping error = 0`), nhưng chỉ cần một mẫu có nhiễu đột biến là toàn bộ lưới lượng tử bị giãn rộng.
 2. **Percentile (cắt phần trăm):** Bỏ qua `0.01%–0.1%` phần tử lớn nhất ở hai đuôi (cắt ở bách phân vị `99.9%` hoặc `99.99%`). Chấp nhận một ít sai số cắt ngọn ở vài điểm cực trị để đổi lấy bước lưới mịn hơn nhiều cho `99.9%` giá trị bình thường.
-3. **MSE (Mean Squared Error):** Tìm cặp ngưỡng cắt tối ưu sao cho tổng sai số bình phương $\mathbb{E}[(x - \hat{x})^2]$ giữa tensor gốc và tensor sau giải nén đạt nhỏ nhất — cân bằng trực tiếp giữa *rounding error* (làm tròn bên trong) và *clipping error* (cắt ngọn ngoài biên).
+3. **MSE (Mean Squared Error):** Tìm cặp ngưỡng cắt tối ưu sao cho tổng sai số bình phương $\mathbb{E}[(x - \hat{x})^2]$ giữa tensor gốc và tensor sau giải nén đạt nhỏ nhất - cân bằng trực tiếp giữa *rounding error* (làm tròn bên trong) và *clipping error* (cắt ngọn ngoài biên).
 4. **Entropy / KL Divergence (TensorRT / ONNX Runtime):** Xây histogram của phân phối gốc và phân phối sau lượng tử hóa, chọn ngưỡng cắt làm cực tiểu độ lệch Kullback-Leibler $D_{\text{KL}}(P \,\|\, Q)$ để bảo toàn hình dạng phân phối xác suất đầu ra.
 
 ### 5.2 Khi nào cần QAT và cách hoạt động của `Straight-Through Estimator (STE)`
 
 Khi nén quá sâu (ví dụ SLM dưới `0.5B` xuống `W4A8` hoặc `INT4` cho tác vụ nhạy cảm), PTQ đơn thuần có thể làm tụt chất lượng rõ rệt. Lúc đó ta dùng **QAT (Quantization-Aware Training)**: chèn các node giả lập lượng tử hóa (*fake-quantize*: lượng tử hóa rồi giải nén ngay trong tính toán FP32) vào đồ thị huấn luyện để trọng số tự điều chỉnh thích nghi với nhiễu lượng tử.
 
-Khó khăn toán học ở đây là hàm làm tròn `round(x)` có dạng bậc thang: đạo hàm của nó bằng **`0`** ở hầu khắp mọi điểm và không xác định ở các điểm nhảy — nếu lan truyền ngược (*backprop*) bình thường, gradient sẽ biến mất hoàn toàn! Giải pháp chuẩn là **Straight-Through Estimator (STE)** (Bengio et al., 2013): ở lượt đi xuôi (*forward*) vẫn dùng hàm `round()` thật, nhưng ở lượt đi ngược (*backward*) ta xấp xỉ đạo hàm bằng hàm chỉ báo bằng `1` trong dải cắt và `0` ngoài dải cắt:
+Khó khăn toán học ở đây là hàm làm tròn `round(x)` có dạng bậc thang: đạo hàm của nó bằng **`0`** ở hầu khắp mọi điểm và không xác định ở các điểm nhảy - nếu lan truyền ngược (*backprop*) bình thường, gradient sẽ biến mất hoàn toàn! Giải pháp chuẩn là **Straight-Through Estimator (STE)** (Bengio et al., 2013): ở lượt đi xuôi (*forward*) vẫn dùng hàm `round()` thật, nhưng ở lượt đi ngược (*backward*) ta xấp xỉ đạo hàm bằng hàm chỉ báo bằng `1` trong dải cắt và `0` ngoài dải cắt:
 
 $$
 \frac{\partial \hat{x}}{\partial x} \approx \mathbf{1}_{x \in [x_{\min}, x_{\max}]}
@@ -195,7 +195,7 @@ $$
 
 ::: {.callout-warning}
 ## Hai bẫy kỹ thuật phổ biến khi triển khai thực tế
-1. **Static QDQ vs Dynamic PTQ trong ONNX Runtime:** Kiến trúc **QDQ** (chèn cặp node `QuantizeLinear → DequantizeLinear`) giúp backend NPU/CPU tự gộp thành kernel `INT8` thật — rất hợp cho `Conv2d` và NPU. Ngược lại, **Dynamic PTQ** tính `scale` activation ngay lúc chạy — tiện và tốt cho `MatMul`/`MLP`, nhưng **không** nên dùng cho `Conv2d` vì khó fuse.
+1. **Static QDQ vs Dynamic PTQ trong ONNX Runtime:** Kiến trúc **QDQ** (chèn cặp node `QuantizeLinear → DequantizeLinear`) giúp backend NPU/CPU tự gộp thành kernel `INT8` thật - rất hợp cho `Conv2d` và NPU. Ngược lại, **Dynamic PTQ** tính `scale` activation ngay lúc chạy - tiện và tốt cho `MatMul`/`MLP`, nhưng **không** nên dùng cho `Conv2d` vì khó fuse.
 2. **FP16 Scale Underflow khi tự viết `INT4`:** Như đã chứng minh ở [Module 00](00-hardware-and-graph-foundations.qmd), số `1e-8` khi ép sang `float16` sẽ rớt về đúng **`0.0`**, gây chia cho 0 sinh `NaN`! Trong `quantization.py`, ta luôn chặn dưới tại `np.finfo(np.float16).tiny` (`6.10e-5`).
 :::
 
@@ -241,7 +241,7 @@ for g in (32, 64, 128, 256):
     print(f"  g={g:<3} | {bpw:.4f} bpw | SQNR={mg['sqnr_db']:>5.2f} dB | cos={mg['cosine_sim']}")
 ```
 
-*Nhận xét:* Phép nhân `INT8` tích lũy `INT32` đạt **`SQNR = 38.66 dB`** (`cos = 0.999932`) dù `max|acc| = 32,288` đã chạm sát ngưỡng tràn của `INT16`. Với trọng số `INT4`, nhóm `g=64` đạt `19.35 dB` ở `4.25 bpw` — tăng `+1.35 dB` so với `g=256` mà chỉ tốn thêm `0.1875` bit/trọng số.
+*Nhận xét:* Phép nhân `INT8` tích lũy `INT32` đạt **`SQNR = 38.66 dB`** (`cos = 0.999932`) dù `max|acc| = 32,288` đã chạm sát ngưỡng tràn của `INT16`. Với trọng số `INT4`, nhóm `g=64` đạt `19.35 dB` ở `4.25 bpw` - tăng `+1.35 dB` so với `g=256` mà chỉ tốn thêm `0.1875` bit/trọng số.
 
 ### 6.2 Thực nghiệm SmoothQuant `W8A8` & Biểu đồ đánh đổi
 
@@ -333,7 +333,7 @@ fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 
-*Nhận xét:* Không thêm bất kỳ phép tính nào lúc chạy, chỉ riêng phép scale tương đương tại **`α = 0.5`** đã đẩy `SQNR` từ **`31.37 dB` lên `41.65 dB` (`+10.28 dB`)** — tương đương giảm `MSE` hơn **`10.7×`** (`0.01472` → `0.00138`).
+*Nhận xét:* Không thêm bất kỳ phép tính nào lúc chạy, chỉ riêng phép scale tương đương tại **`α = 0.5`** đã đẩy `SQNR` từ **`31.37 dB` lên `41.65 dB` (`+10.28 dB`)** - tương đương giảm `MSE` hơn **`10.7×`** (`0.01472` → `0.00138`).
 
 ### 6.3 Chạy thật ORT Static INT8 QDQ (Conv) & Dynamic UINT8 (MLP) trên 64 mẫu độc lập
 
@@ -373,10 +373,10 @@ for label, res in [("Conv Static QDQ", c_res), ("MLP Dynamic UINT8", m_res)]:
     )
 ```
 
-*Nhận xét:* Cả hai mô hình đều nén mạnh (**`2.73×`** và **`3.61×`**) và đạt **`98.44%` Top-1** (`63/64` mẫu, vượt ngưỡng chặt `>= 95%`). Tuy vậy vẫn có đúng 1 mẫu bị đảo nhãn top-1 dù `cosine_sim > 0.9998` — đó chính là hiện tượng *near-tie flip* mà ta sẽ phân tích kỹ ở Module 07.
+*Nhận xét:* Cả hai mô hình đều nén mạnh (**`2.73×`** và **`3.61×`**) và đạt **`98.44%` Top-1** (`63/64` mẫu, vượt ngưỡng chặt `>= 95%`). Tuy vậy vẫn có đúng 1 mẫu bị đảo nhãn top-1 dù `cosine_sim > 0.9998` - đó chính là hiện tượng *near-tie flip* mà ta sẽ phân tích kỹ ở Module 07.
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 03)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 03)
 1. **`+1 bit ≈ +6.02 dB SQNR`** (từ $\Delta^2 / 12$); `> 35 dB` gần như không mất chất lượng.
 2. **Luôn ép $Z \in \mathbb{Z}$** để `0.0` được biểu diễn chính xác, và ép **trọng số đối xứng ($Z_B = 0$)** để xóa hạng tử cộng activation lúc chạy.
 3. **SmoothQuant (`α = 0.5`)** gộp được vào `LayerNorm` ở bước compile nên tốn `0` FLOPs lúc chạy trên Android.
@@ -394,10 +394,10 @@ for label, res in [("Conv Static QDQ", c_res), ("MLP Dynamic UINT8", m_res)]:
 
 1. Tại `α = 1.0`, toàn bộ biên độ outlier của activation được nhân thẳng vào trọng số ($\hat{W} = W \cdot \text{diag}(\max|X|)$), biến ma trận trọng số vốn phẳng thành ma trận chứa các gai outlier cực lớn và làm tăng mạnh sai số lượng tử hóa của $W$. `α = 0.5` phân bổ độ khó cân bằng cho cả hai vế.
 2. $S_A = (2.55 - 0.0) / (255 - 0) = \mathbf{0.01}$, $Z_A = \text{round}(0 - 0 / 0.01) = \mathbf{0}$. Khi đó $q = \text{round}(1.00 / 0.01) + 0 = \mathbf{100}$ (biểu diễn chính xác `0` sai số!).
-3. `g=16` tốn `4 + 16/16 = 5.00 bpw` (tăng **`+17.6%`** lưu lượng LPDDR so với `g=64` ở `4.25 bpw`) nhưng chỉ tăng thêm khoảng `1.5–2.0 dB` SQNR — thường không đáng trừ khi mô hình cực nhỏ và rất nhạy chất lượng.
+3. `g=16` tốn `4 + 16/16 = 5.00 bpw` (tăng **`+17.6%`** lưu lượng LPDDR so với `g=64` ở `4.25 bpw`) nhưng chỉ tăng thêm khoảng `1.5–2.0 dB` SQNR - thường không đáng trừ khi mô hình cực nhỏ và rất nhạy chất lượng.
 </details>
 
-**Bước tiếp theo:** Ta đã làm chủ phần cứng, đồ thị và toán học lượng tử hóa. Sang **[Module 04 — Hệ sinh thái Runtime & Delegation trên Android (2026)](04-android-runtimes-delegation.qmd)** để chọn đúng engine chạy các mô hình này trên thiết bị thật.
+**Bước tiếp theo:** Ta đã làm chủ phần cứng, đồ thị và toán học lượng tử hóa. Sang **[Module 04: Hệ sinh thái Runtime & Delegation trên Android (2026)](04-android-runtimes-delegation.qmd)** để chọn đúng engine chạy các mô hình này trên thiết bị thật.
 
 ## 8. Tài liệu tham khảo
 

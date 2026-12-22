@@ -1,5 +1,5 @@
 ---
-title: "Module 05 — Hệ thống SLM: Prefill, Decode & KV-Cache"
+title: "Module 05: Hệ thống SLM: Prefill, Decode & KV-Cache"
 subtitle: "GQA/MQA, Sliding Window, Attention Sinks + RoPE, Static Ring-Buffer, Chunked Prefill & UTF-8 Streaming"
 ---
 
@@ -8,17 +8,17 @@ subtitle: "GQA/MQA, Sliding Window, Attention Sinks + RoPE, Static Ring-Buffer, 
 ::: {.callout-note}
 ## Mục tiêu bài học
 - Tính chính xác dung lượng **KV-cache** cho **MHA**, **GQA**, **MQA** và **hybrid sliding-window** (`Gemma-3-1B`), hiểu rõ tác động của **`vocab_size` lớn** (`151k–262k`).
-- Phân biệt rạch ròi **`TTFT`** (Time To First Token — pha Prefill) và **`TPOT`** (Time Per Output Token — pha Decode), nắm công thức tiết kiệm peak RAM của **Chunked Prefill** và mức tăng tốc kỳ vọng (expected speedup) của **Speculative Decoding**.
+- Phân biệt rạch ròi **`TTFT`** (Time To First Token - pha Prefill) và **`TPOT`** (Time Per Output Token - pha Decode), nắm công thức tiết kiệm peak RAM của **Chunked Prefill** và mức tăng tốc kỳ vọng (expected speedup) của **Speculative Decoding**.
 - Cài đặt **Static Ring-Buffer KV-cache** giữ đúng thứ tự thời gian kèm **Attention Sinks** (Xiao et al., ICLR 2024) và lượng tử hóa **INT8 KV-cache** (hệ số scale FP16 theo từng `KV head`).
 - Xử lý an toàn **streaming UTF-8 tiếng Việt** (không vỡ ký tự đa byte thành `U+FFFD`).
 :::
 
-*Cầu nối từ Module 04:* Sau khi chọn xong runtime, ta mổ xẻ chính vòng lặp sinh văn bản của SLM trên Android — nơi **KV-cache phình to theo độ dài ngữ cảnh** và việc **cấp phát lại bộ nhớ liên tục** âm thầm chiếm hết RAM khả dụng.
+*Cầu nối từ Module 04:* Sau khi chọn xong runtime, ta mổ xẻ chính vòng lặp sinh văn bản của SLM trên Android - nơi **KV-cache phình to theo độ dài ngữ cảnh** và việc **cấp phát lại bộ nhớ liên tục** âm thầm chiếm hết RAM khả dụng.
 
 ## 1. Tại sao ngữ cảnh dài lại dễ làm quá tải RAM trên Android?
 
 Ở ngữ cảnh ngắn (`seq_len = 512`), trọng số là phần nặng nhất. Nhưng khi ứng dụng Android hỗ trợ **tóm tắt văn bản dài, chat nhiều lượt, hoặc local RAG (`2K–4K` tokens)**, hai vấn đề bộ nhớ tăng vọt:
-1. **KV-cache tăng tuyến tính theo chiều dài chuỗi $S$:** Nếu dùng mô hình vẫn giữ **Multi-Head Attention (MHA)** (`n_kv = n_q`), riêng KV-cache ở `4K` context có thể lên tới **`768 MiB`** — gần bằng cả file trọng số!
+1. **KV-cache tăng tuyến tính theo chiều dài chuỗi $S$:** Nếu dùng mô hình vẫn giữ **Multi-Head Attention (MHA)** (`n_kv = n_q`), riêng KV-cache ở `4K` context có thể lên tới **`768 MiB`** - gần bằng cả file trọng số!
 2. **Reallocation lặp lại trong decode loop:** Nếu cứ mỗi token mới lại gọi `np.concatenate()` / `std::vector::push_back` gây cấp phát mới, bộ nhớ cũ và mới cùng tồn tại và phải sao chép $O(S^2)$ bytes qua LPDDR.
 
 ## 2. Bản chất kỹ thuật: GQA/MQA, Ring-Buffer, Attention Sinks & RoPE
@@ -26,9 +26,9 @@ subtitle: "GQA/MQA, Sliding Window, Attention Sinks + RoPE, Static Ring-Buffer, 
 ### 2.1 Trực giác `MHA` vs `GQA` vs `MQA` & Công thức KV-cache
 
 Trong quá trình sinh văn bản tự hồi quy (autoregressive decoding), mỗi token cũ chỉ cần giữ lại cặp vector Key (`K`) và Value (`V`) để không phải tính lại phép chiếu qua ma trận $W_K, W_V$ ở mọi bước sau:
-- **MHA** (`SmolLM2-1.7B`): `32 Q head : 32 KV head` — mỗi Q head có riêng 1 KV head (tốn RAM nhất).
-- **GQA** (`Qwen2.5-0.5B`, Ainslie et al., 2023): `14 Q head : 2 KV head` — 7 Q head dùng chung 1 KV head (giảm dung lượng KV-cache xuống **`7×`**).
-- **MQA** (`Gemma-3-1B`): `4 Q head : 1 KV head` — toàn bộ Q head dùng chung 1 KV head (giảm dung lượng KV-cache xuống **`4×`**, kết hợp **sliding window** còn giảm mạnh hơn nhiều lần!).
+- **MHA** (`SmolLM2-1.7B`): `32 Q head : 32 KV head` - mỗi Q head có riêng 1 KV head (tốn RAM nhất).
+- **GQA** (`Qwen2.5-0.5B`, Ainslie et al., 2023): `14 Q head : 2 KV head` - 7 Q head dùng chung 1 KV head (giảm dung lượng KV-cache xuống **`7×`**).
+- **MQA** (`Gemma-3-1B`): `4 Q head : 1 KV head` - toàn bộ Q head dùng chung 1 KV head (giảm dung lượng KV-cache xuống **`4×`**, kết hợp **sliding window** còn giảm mạnh hơn nhiều lần!).
 
 Với $L$ layer, $n_{\text{kv}}$ KV head, chiều mỗi head $d_{\text{head}}$, độ dài $S$, và $b_{\text{kv}}$ byte/phần tử (hệ số `2` cho `K` và `V`):
 
@@ -67,7 +67,7 @@ Bốn kỹ thuật tối ưu quan trọng cho môi trường production:
 
 1. **Chunked Prefill (kiểm soát `TTFT` & peak RAM):** Đẩy 1 lần `2,048` token tạo ma trận attention tạm $O(S^2)$ và bộ nhớ tạm (*scratchpad*) cho MLP là $O(S \cdot d_{\text{ff}})$. Chia thành từng chunk `C = 128–256` token giúp giảm peak bộ nhớ tạm attention từ $O(S^2)$ xuống $O(C \cdot S)$ và giảm bộ nhớ tạm MLP xuống còn tỷ lệ $C/S$ (tức $O(C \cdot d_{\text{ff}})$), đồng thời cho phép hủy giữa chừng nếu người dùng gõ tiếp.
 2. **IO-Aware Tiling (tư duy FlashAttention):** Dù FlashAttention (Dao et al., 2022) được thiết kế cho GPU HBM/SRAM, nguyên lý *tính softmax theo tile để không ghi ma trận $S \times S$ ra bộ nhớ chậm* áp dụng trực tiếp cho SRAM/VTCM của NPU và mobile GPU.
-3. **Attention Sinks & Tương tác `RoPE` khi xoay vòng (Xiao et al., ICLR 2024):** Khi `step >= max_seq_len`, cách cài đặt ring-buffer đơn giản (naive) dùng `step % max_seq_len` sẽ **ghi đè lên token `0` (BOS)** — vốn thường hấp thụ lượng lớn trọng số softmax ("attention sink"), khiến chất lượng mô hình sụp đổ ngay lập tức! Giải pháp chuẩn **StreamingLLM** là:
+3. **Attention Sinks & Tương tác `RoPE` khi xoay vòng (Xiao et al., ICLR 2024):** Khi `step >= max_seq_len`, cách cài đặt ring-buffer đơn giản (naive) dùng `step % max_seq_len` sẽ **ghi đè lên token `0` (BOS)** - vốn thường hấp thụ lượng lớn trọng số softmax ("attention sink"), khiến chất lượng mô hình sụp đổ ngay lập tức! Giải pháp chuẩn **StreamingLLM** là:
    - **Ghim cố định `[0..sinks)`** (thường `1–4` token đầu).
    - **Xoay vòng FIFO** phần `[sinks..max_seq_len)` theo đúng **thứ tự thời gian**.
    - Lưu ý **RoPE (Rotary Position Embedding):** Nếu cache vector `K` đã quay vị trí (*post-RoPE*), sau khi loại bỏ token cũ bạn cần gán lại vị trí tương đối liên tục trong cache (hoặc cache *pre-RoPE `K`* rồi áp dụng góc quay theo vị trí cache) để tránh đứt quãng chỉ số vị trí (position gap)!
@@ -75,7 +75,7 @@ Bốn kỹ thuật tối ưu quan trọng cho môi trường production:
    $$
    \mathbb{E}[\tau] = \frac{1 - \alpha^{\gamma + 1}}{1 - \alpha}
    $$
-   Nếu $\gamma = 4$ và $\alpha = 0.7$, mỗi lượt đọc trọng số qua LPDDR sinh trung bình **`~2.77` token** thay vì `1` — giúp pha decode vượt qua giới hạn mỗi lượt chỉ sinh `1` token ($B=1$)!
+   Nếu $\gamma = 4$ và $\alpha = 0.7$, mỗi lượt đọc trọng số qua LPDDR sinh trung bình **`~2.77` token** thay vì `1` - giúp pha decode vượt qua giới hạn mỗi lượt chỉ sinh `1` token ($B=1$)!
 
 ## 3. Thực hành: Benchmark KV-Cache, Ring Wrap-Around & Bảng 6 SLM
 
@@ -124,7 +124,7 @@ print(
 **Kết quả rút ra:**
 - `naive` phải chạy **`4,656` phép chiếu K/V**, còn `dynamic_concat` gây **`192` lần cấp phát** và sao chép **`595,968` bytes** thừa.
 - `static_fp32` chỉ cấp phát **`2` buffer** (`0 B` copy) và khớp chính xác từng bit (`bit-exact`) với cách tính naive.
-- `static_int8` (hệ số scale FP16 theo từng `KV head`) thu gọn bộ đệm xuống **`3,840 B`** = **`31.25%` so với FP32** (tức **`62.50%` so với FP16**), giữ **`SQNR = 46.13 dB`**. *(Lưu ý thực tế: trong Python/NumPy thuần, `static_int8` chạy chậm hơn vì giải nén từng bước chưa có fused SIMD kernel — trên C++/NEON/GPU thật, giảm lưu lượng đọc RAM mới thực sự mang lại tăng tốc (speedup).)*
+- `static_int8` (hệ số scale FP16 theo từng `KV head`) thu gọn bộ đệm xuống **`3,840 B`** = **`31.25%` so với FP32** (tức **`62.50%` so với FP16**), giữ **`SQNR = 46.13 dB`**. *(Lưu ý thực tế: trong Python/NumPy thuần, `static_int8` chạy chậm hơn vì giải nén từng bước chưa có fused SIMD kernel - trên C++/NEON/GPU thật, giảm lưu lượng đọc RAM mới thực sự mang lại tăng tốc (speedup).)*
 - Khi chuỗi `12` token tràn qua buffer `8`, `decode_static_ring_kv` giữ nguyên **2 attention sinks `[0, 1]`** và xoay vòng đúng thứ tự thời gian **`[6, 7, 8, 9, 10, 11]`**.
 
 ### 3.2 Bảng so sánh 6 SLM thật & Biểu đồ thang log
@@ -245,7 +245,7 @@ assert safe_out == sample_text
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 05)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 05)
 1. **Ưu tiên kiến trúc GQA/MQA + sliding window** nếu app Android cần ngữ cảnh `>= 2K`.
 2. **Luôn cấp phát sẵn bộ đệm KV tĩnh (`static buffer`, `0` lần cấp phát lại trong vòng lặp decode)** và **ghim Attention Sinks** nếu xoay vòng.
 3. **Dùng Chunked Prefill (`C = 128–256`)** để giảm peak RAM và giữ UI phản hồi nhanh.
@@ -263,10 +263,10 @@ assert safe_out == sample_text
 
 1. Mỗi token mỗi layer ở FP16 = $2 \times 2 \times 128 \times 2 = 1{,}024\text{ B}$. Nhân `28 × 8,192` = `234,881,024 B` = **`224.0 MiB`** (`INT8`: **`112.0 MiB`**).
 2. Khi `seq_len` tăng `2.67×` (`96 → 256`), `bytes_copied` của `dynamic_concat` tăng xấp xỉ **`7.1×`** (quy luật bình phương $O(S^2)$!). Với `sinks=0`, `retained_positions = [4, 5, 6, 7, 8, 9, 10, 11]`; với `sinks=4`, giữ `[0, 1, 2, 3, 8, 9, 10, 11]`.
-3. Khi app chuyển xuống nền (`TRIM_MEMORY_BACKGROUND`) hoặc `THERMAL_STATUS >= CRITICAL` — chi phí tính lại prompt ngắn ở lượt mở sau thấp hơn nhiều so với rủi ro bị `lmkd` chấm dứt (kill) toàn bộ tiến trình.
+3. Khi app chuyển xuống nền (`TRIM_MEMORY_BACKGROUND`) hoặc `THERMAL_STATUS >= CRITICAL` - chi phí tính lại prompt ngắn ở lượt mở sau thấp hơn nhiều so với rủi ro bị `lmkd` chấm dứt (kill) toàn bộ tiến trình.
 </details>
 
-**Bước tiếp theo:** Trước khi đi vào mã nguồn Android OS/NDK, bạn có thể mở nhanh **[Module 09 — Quy trình Dev A–Z & Giả lập 0 đồng](09-dev-workflow-and-emulators.qmd)** để cài sẵn AVD 16 KB nếu muốn thực hành song song; hoặc học tiếp ngay **[Module 06 — Android OS, NDK, Quản lý nhiệt & Đóng gói Production](06-android-ndk-memory-thermal-packaging.qmd)**.
+**Bước tiếp theo:** Trước khi đi vào mã nguồn Android OS/NDK, bạn có thể mở nhanh **[Module 09: Quy trình Dev A–Z & Giả lập 0 đồng](09-dev-workflow-and-emulators.qmd)** để cài sẵn AVD 16 KB nếu muốn thực hành song song; hoặc học tiếp ngay **[Module 06: Android OS, NDK, Quản lý nhiệt & Đóng gói Production](06-android-ndk-memory-thermal-packaging.qmd)**.
 
 ## 6. Tài liệu tham khảo
 

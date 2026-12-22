@@ -1,5 +1,5 @@
 ---
-title: "Module 08 — Capstone: Android Release Bundle & Vận hành"
+title: "Module 08: Capstone: Android Release Bundle & Vận hành"
 subtitle: "Pipeline CI fail-closed, SHA-256 Manifest, Dual-Slot Rollback, Kiểm thử lỗi lật 1 bit (1-bit flip) & Checklist 20 hạng mục"
 ---
 
@@ -46,7 +46,7 @@ flowchart LR
 
 ### 2.1 Tóm tắt cấu trúc `bundle_manifest.json`
 
-**Điểm cần chú ý trước khi chạy:** Ở bản v2, cả **`mobile_conv`** (Static INT8 QDQ) lẫn **`smol_mlp`** (Dynamic UINT8) đều được kiểm duyệt trên **64 mẫu đánh giá** với **ngưỡng chặt `top1 >= 95%`** — không hề tự ý nới lỏng ngưỡng kiểm duyệt!
+**Điểm cần chú ý trước khi chạy:** Ở bản v2, cả **`mobile_conv`** (Static INT8 QDQ) lẫn **`smol_mlp`** (Dynamic UINT8) đều được kiểm duyệt trên **64 mẫu đánh giá** với **ngưỡng chặt `top1 >= 95%`** - không hề tự ý nới lỏng ngưỡng kiểm duyệt!
 
 ```{python}
 import json
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as tmp:
         )
 ```
 
-*(Để xem trang báo cáo đầy đủ kèm ma trận 5 mô hình × 3 phân khúc máy, mở trực tiếp trang **[Báo cáo Release Gate tự động](../reports/latest-release-gate.qmd)** — được CI tự động tạo lại mỗi lần push lên `main`.)*
+*(Để xem trang báo cáo đầy đủ kèm ma trận 5 mô hình × 3 phân khúc máy, mở trực tiếp trang **[Báo cáo Release Gate tự động](../reports/latest-release-gate.qmd)** - được CI tự động tạo lại mỗi lần push lên `main`.)*
 
 ### Ma trận khả thi RAM 3 phân khúc & Kết quả Release Gate
 
@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory() as tmp:
 ::: {.callout-warning}
 ## Nguyên tắc Fail-Closed & Versioning trên thiết bị người dùng
 1. **CLI thoát với mã lỗi `1` khi không qua Release Gate:** Trong `capstone.py`, nếu `not manifest.gate_passed`, tiến trình gọi `sys.exit(1)` để GitHub Actions chặn phát hành ngay lập tức (tuyệt đối không để CI báo `PASS` giả / *false green*!).
-2. **Dual-slot Rollback (an toàn khi nâng cấp model):** Lưu song song thư mục `models/v1/` (đang ổn định) và tải bản mới vào `models/v2/` — chỉ đổi con trỏ `active_model_version` sau khi bản mới vượt kiểm tra `SHA-256` + 1 lượt smoke inference. Nếu tỷ lệ crash tăng cao, chỉ cần bật **Remote Config kill-switch** để app chuyển ngược về slot `v1/` tức thì mà **không phải tải lại 500 MB**!
+2. **Dual-slot Rollback (an toàn khi nâng cấp model):** Lưu song song thư mục `models/v1/` (đang ổn định) và tải bản mới vào `models/v2/` - chỉ đổi con trỏ `active_model_version` sau khi bản mới vượt kiểm tra `SHA-256` + 1 lượt smoke inference. Nếu tỷ lệ crash tăng cao, chỉ cần bật **Remote Config kill-switch** để app chuyển ngược về slot `v1/` tức thì mà **không phải tải lại 500 MB**!
 3. **Xóa cache phụ thuộc phiên bản:** Mỗi lần đổi `model_version` hoặc `tokenizer_version`, bắt buộc xóa bỏ (`invalidate`) **GPU shader cache cũ**, **Prompt KV-cache đã lưu**, và kiểm tra tương thích prompt template.
 :::
 
@@ -271,7 +271,7 @@ ls -lh reports/latest-release-gate.qmd
 
 ## 4. Checklist 20 hạng mục sẵn sàng Production (phân mức ưu tiên)
 
-* **`[P0]` — Chặn phát hành nếu chưa đạt**
+* **`[P0]` - Chặn phát hành nếu chưa đạt**
   1. [ ] Không dùng `NnApiDelegate` / NNAPI trên Android 15+ (`[M04]`).
   2. [ ] NDK r27+, `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `max-page-size=16384`, `useLegacyPackaging = false`, `ORT >= 1.22` (`[M06]`, `[M09]`).
   3. [ ] Đã kiểm tra **mọi `.so`** bằng `check_elf_alignment.sh` / `llvm-readelf -lW` đều đạt `0x4000` (`[M09]`).
@@ -282,7 +282,7 @@ ls -lh reports/latest-release-gate.qmd
   8. [ ] Xử lý `TRIM_MEMORY_BACKGROUND` (không unload ở `UI_HIDDEN`) và `THERMAL_STATUS_CRITICAL` (`[M06]`).
   9. [ ] Release Gate fail-closed kiểm tra `cosine`, `KL`, `top1`, `size`, `p95` trên tập eval thật (`[M07]`, `[M08]`).
   10. [ ] Telemetry tuyệt đối **không chứa PII / raw prompt** (`[M07]`).
-* **`[P1]` — Bắt buộc để đạt chất lượng & hiệu năng tốt**
+* **`[P1]` - Bắt buộc để đạt chất lượng & hiệu năng tốt**
   11. [ ] Đã lập ngân sách **Roofline** + `effective_bpw` + tỷ trọng embedding (`[M01]`).
   12. [ ] Đã kiểm tra **static shapes** / bucket cố định & không đóng gói mô hình đã tối ưu bằng `ORT_ENABLE_ALL` chéo giữa các kiến trúc CPU (`[M02]`).
   13. [ ] Tập calibration có đủ mẫu tiếng Việt có dấu, số, JSON (`[M03]`).
@@ -295,7 +295,7 @@ ls -lh reports/latest-release-gate.qmd
   20. [ ] Có **dual-slot rollback** + xóa bỏ (`invalidate`) shader/KV cache cũ khi nâng phiên bản + **staged rollout** (`[M08]`).
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 08)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 08)
 1. **CI phải fail-closed:** `gate_passed == False` ⇒ `sys.exit(1)`.
 2. **Đừng bao giờ ghi đè tại chỗ model đang chạy:** dùng dual-slot `v1/` ↔ `v2/` + `SHA-256`.
 3. **Nâng cấp model = xóa shader cache + KV cache cũ.**
@@ -309,15 +309,15 @@ ls -lh reports/latest-release-gate.qmd
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
 
-1. Chạy `make capstone && shasum -a 256 artifacts/capstone/mobile_conv_int8_qdq.onnx` — chuỗi 64 ký tự hex sẽ khớp tuyệt đối trường `sha256` trong `bundle_manifest.json`.
+1. Chạy `make capstone && shasum -a 256 artifacts/capstone/mobile_conv_int8_qdq.onnx` - chuỗi 64 ký tự hex sẽ khớp tuyệt đối trường `sha256` trong `bundle_manifest.json`.
 2. (1) Bật **Remote Config kill-switch** chặn `v2` trên `soc_family` bị ảnh hưởng và chuyển người dùng về slot `v1` (hoặc nhánh CPU/cloud fallback) ngay lập tức; (2) Thu thập (`adb pull`) **Perfetto trace / tombstone (`ndk-stack`)** xác nhận lỗi driver shader hay alignment; (3) Tái hiện trên Device Streaming cùng dòng máy trước khi phát hành bản vá.
 </details>
 
-**Bước tiếp theo:** Bạn chưa có điện thoại Android vật lý để tự tay build và thử nghiệm? Mở ngay **[Module 09 — Quy trình Dev A–Z & Giả lập 0 đồng](09-dev-workflow-and-emulators.qmd)** để chạy thật chương trình CLI `edge_cli_smoke` trên AVD 16 KB và kết nối máy thật miễn phí trên cloud!
+**Bước tiếp theo:** Bạn chưa có điện thoại Android vật lý để tự tay build và thử nghiệm? Mở ngay **[Module 09: Quy trình Dev A–Z & Giả lập 0 đồng](09-dev-workflow-and-emulators.qmd)** để chạy thật chương trình CLI `edge_cli_smoke` trên AVD 16 KB và kết nối máy thật miễn phí trên cloud!
 
 ## 6. Tài liệu tham khảo
 
 - Williams, S., Waterman, A., & Patterson, D. (2009). *Roofline: An Insightful Visual Performance Model for Multicore Architectures*. CACM, 52(4), 65–76.
 - Jacob, B., et al. (2018). *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference*. CVPR 2018.
-- Android Developers — *16 KB Page Size Support*, *Play for On-Device AI (`com.android.ai-pack`)*, *Thermal API*, & *`lmkd`*.
+- Android Developers - *16 KB Page Size Support*, *Play for On-Device AI (`com.android.ai-pack`)*, *Thermal API*, & *`lmkd`*.
 - Google AI Edge (*LiteRT / LiteRT-LM*), PyTorch (*ExecuTorch 1.0*), & Microsoft (*ONNX Runtime 1.32.0*).

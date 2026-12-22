@@ -1,5 +1,5 @@
 ---
-title: "Module 02 — Graph Capture, Lowering & Định dạng Nhị phân"
+title: "Module 02: Graph Capture, Lowering & Định dạng Nhị phân"
 subtitle: "torch.export, ONNX IR, Conv+BN fusion, Static Memory Planning, Layout NCHW↔NHWC, Partitioning & mmap"
 ---
 
@@ -63,11 +63,11 @@ $$
 ### 2.3 Bố cục bộ nhớ `NCHW` ↔ `NHWC` & Liveness Memory Planning
 
 Như đã trình bày ở [Module 00](00-hardware-and-graph-foundations.qmd), RAM vật lý là một mảng byte 1 chiều được CPU nạp từng khối **Cache Line `64 B`**. Với tensor ảnh kích thước $(N, C, H, W)$:
-- Theo bố cục **`NCHW`**, địa chỉ phần tử $(n, c, h, w)$ là `((n·C + c)·H + h)·W + w` — các kênh khác nhau của cùng 1 pixel nằm cách nhau tới `H × W` phần tử.
-- Theo bố cục **`NHWC`**, địa chỉ là `((n·H + h)·W + w)·C + c` — toàn bộ các kênh của cùng 1 pixel nằm **liền kề nhau**, giúp phép nhân tích chập theo chiều kênh đọc trọn một đường thẳng liên tiếp trên Cache Line và đẩy thẳng vào thanh ghi SIMD NEON/NPU. Đó là lý do ở mức tối ưu `ENABLE_ALL`, compiler chèn một cặp node `Transpose` ở biên đồ thị để phần thân bên trong chạy hoàn toàn trên `NHWC`.
+- Theo bố cục **`NCHW`**, địa chỉ phần tử $(n, c, h, w)$ là `((n·C + c)·H + h)·W + w` - các kênh khác nhau của cùng 1 pixel nằm cách nhau tới `H × W` phần tử.
+- Theo bố cục **`NHWC`**, địa chỉ là `((n·H + h)·W + w)·C + c` - toàn bộ các kênh của cùng 1 pixel nằm **liền kề nhau**, giúp phép nhân tích chập theo chiều kênh đọc trọn một đường thẳng liên tiếp trên Cache Line và đẩy thẳng vào thanh ghi SIMD NEON/NPU. Đó là lý do ở mức tối ưu `ENABLE_ALL`, compiler chèn một cặp node `Transpose` ở biên đồ thị để phần thân bên trong chạy hoàn toàn trên `NHWC`.
 
 **Cơ chế Static Memory Planning (tái sử dụng bộ nhớ qua Liveness Interval):**  
-Giả sử một mạng tuần tự có 5 tensor trung gian `t1 → t2 → t3 → t4 → t5`, mỗi tensor nặng `2 MiB`. Nếu cấp phát riêng lẻ từng tensor bằng `malloc()`, tổng bộ nhớ đỉnh là **`10 MiB`**. Nhưng vì đồ thị tĩnh biết trước chính xác **khoảng sống (*liveness interval*)** của từng tensor — ví dụ ngay sau khi node `op2` tính xong `t2` từ `t1`, bộ nhớ của `t1` không bao giờ được đọc lại nữa — trình biên dịch chỉ cần cấp phát **một vùng nhớ liên tục duy nhất (`Arena`) kích thước đúng `4 MiB`** (hai ngăn `2 MiB` luân phiên nhau: `t1, t3, t5` dùng ngăn A; `t2, t4` dùng ngăn B), giảm **`60%` RAM đỉnh** và loại bỏ hoàn toàn chi phí `malloc/free` lúc inference!
+Giả sử một mạng tuần tự có 5 tensor trung gian `t1 → t2 → t3 → t4 → t5`, mỗi tensor nặng `2 MiB`. Nếu cấp phát riêng lẻ từng tensor bằng `malloc()`, tổng bộ nhớ đỉnh là **`10 MiB`**. Nhưng vì đồ thị tĩnh biết trước chính xác **khoảng sống (*liveness interval*)** của từng tensor - ví dụ ngay sau khi node `op2` tính xong `t2` từ `t1`, bộ nhớ của `t1` không bao giờ được đọc lại nữa - trình biên dịch chỉ cần cấp phát **một vùng nhớ liên tục duy nhất (`Arena`) kích thước đúng `4 MiB`** (hai ngăn `2 MiB` luân phiên nhau: `t1, t3, t5` dùng ngăn A; `t2, t4` dùng ngăn B), giảm **`60%` RAM đỉnh** và loại bỏ hoàn toàn chi phí `malloc/free` lúc inference!
 
 ### 2.4 Cái bẫy phân mảnh đồ thị (NPU ↔ CPU Fallback Ping-Pong)
 
@@ -91,7 +91,7 @@ Hệ điều hành không cấp bộ nhớ lẻ từng byte mà chia thành từ
 
 ::: {.callout-warning}
 ## Bẫy khi serialize model đã tối ưu trên laptop
-Khi lưu model ở mức `ORT_ENABLE_ALL`, ONNX Runtime có thể chèn toán tử tối ưu layout riêng cho CPU máy build (ví dụ `NchwcTransformer` trên x86 hoặc `NhwcFusedConv` trên ARM64). **Không** lấy file `ENABLE_ALL` xuất trên laptop x86 mang thẳng sang Android `arm64-v8a` — hãy xuất IR sạch (`FP32` / `QDQ` / `ENABLE_BASIC`) và để thiết bị đích tự tối ưu hoặc biên dịch trước (AOT) đúng kiến trúc SoC.
+Khi lưu model ở mức `ORT_ENABLE_ALL`, ONNX Runtime có thể chèn toán tử tối ưu layout riêng cho CPU máy build (ví dụ `NchwcTransformer` trên x86 hoặc `NhwcFusedConv` trên ARM64). **Không** lấy file `ENABLE_ALL` xuất trên laptop x86 mang thẳng sang Android `arm64-v8a` - hãy xuất IR sạch (`FP32` / `QDQ` / `ENABLE_BASIC`) và để thiết bị đích tự tối ưu hoặc biên dịch trước (AOT) đúng kiến trúc SoC.
 :::
 
 ## 3. Thực hành: Tối ưu đồ thị, phân mảnh NPU↔CPU & căn chỉnh `mmap`
@@ -169,8 +169,8 @@ for page_sz in (4096, 16384):
 ```
 
 **Kết quả rút ra:**
-- `3` layer **liên tiếp** chỉ phát sinh `2` lần chuyển đổi NPU↔CPU (`0.3239 ms`), còn `3` layer **rải rác** phát sinh `6` lần chuyển đổi (`0.9717 ms`, nặng hơn đúng **3×**). Với `12` layer xen kẽ, overhead vọt lên **`3.7247 ms`**. Trường hợp `24/24` CPU có `0` lần chuyển đổi nhưng `NPU offload = 0%` — hoàn toàn khác với `100% NPU`!
-- Với cùng một section `100,000 B`, trang `16 KB` tạo phần đệm căn chỉnh trống **`14,688 B` (`12.81%`)** so với **`2,400 B` (`2.34%`)** trên trang `4 KB` — cần nhớ khi thiết kế offset cho file nhị phân lớn.
+- `3` layer **liên tiếp** chỉ phát sinh `2` lần chuyển đổi NPU↔CPU (`0.3239 ms`), còn `3` layer **rải rác** phát sinh `6` lần chuyển đổi (`0.9717 ms`, nặng hơn đúng **3×**). Với `12` layer xen kẽ, overhead vọt lên **`3.7247 ms`**. Trường hợp `24/24` CPU có `0` lần chuyển đổi nhưng `NPU offload = 0%` - hoàn toàn khác với `100% NPU`!
+- Với cùng một section `100,000 B`, trang `16 KB` tạo phần đệm căn chỉnh trống **`14,688 B` (`12.81%`)** so với **`2,400 B` (`2.34%`)** trên trang `4 KB` - cần nhớ khi thiết kế offset cho file nhị phân lớn.
 
 ```{python}
 #| code-fold: true
@@ -243,7 +243,7 @@ plt.show()
 **Nhận xét biểu đồ:** Khi 12 layer xen kẽ bị đẩy về CPU, chỉ riêng chi phí đồng bộ & chép bộ nhớ (`3.72 ms`) đã chiếm **gần 75%** của một model có độ trễ mục tiêu `5.0 ms`!
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 02)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 02)
 1. **Luôn gộp `Conv + BatchNorm`** (giảm node & đọc/ghi trung gian với sai số `~1e-7`).
 2. **Đừng đóng gói file `ORT_ENABLE_ALL`** build trên laptop khác kiến trúc CPU sang Android.
 3. **Nếu buộc fallback CPU, hãy gom cụm liên tiếp** để cắt giảm số lần chuyển đổi NPU↔CPU (DMA/barrier).
@@ -264,11 +264,11 @@ plt.show()
 3. `torch.export` sẽ báo lỗi **graph break / data-dependent control flow**. Cách xử lý chuẩn: pad chuỗi về các **shape bucket** cố định (`128, 512`) và truyền **attention mask** thay vì dùng `if` thay đổi kích thước tensor động.
 </details>
 
-**Bước tiếp theo:** Sau khi đồ thị đã gọn và liền mạch, ta đi vào công cụ mạnh nhất để vượt qua nút thắt băng thông LPDDR ở **[Module 03 — Kỹ thuật Lượng tử hóa (INT8, W4A16, SmoothQuant & QDQ)](03-quantization-engineering.qmd)**.
+**Bước tiếp theo:** Sau khi đồ thị đã gọn và liền mạch, ta đi vào công cụ mạnh nhất để vượt qua nút thắt băng thông LPDDR ở **[Module 03: Kỹ thuật Lượng tử hóa (INT8, W4A16, SmoothQuant & QDQ)](03-quantization-engineering.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
-- ONNX Runtime Documentation — *Graph Optimizations in ONNX Runtime* (`ORT_DISABLE_ALL`, `ORT_ENABLE_BASIC`, `ORT_ENABLE_ALL`).
-- PyTorch ExecuTorch 1.0 Documentation — *`torch.export`, `Dim`, Partitioners & `.pte` Serialization*.
-- Google AI Edge Documentation — *LiteRT FlatBuffers Format & CompiledModel API*.
-- Android Developers — *Support 16 KB Page Sizes* (Google Play requirement for Android 15+).
+- ONNX Runtime Documentation - *Graph Optimizations in ONNX Runtime* (`ORT_DISABLE_ALL`, `ORT_ENABLE_BASIC`, `ORT_ENABLE_ALL`).
+- PyTorch ExecuTorch 1.0 Documentation - *`torch.export`, `Dim`, Partitioners & `.pte` Serialization*.
+- Google AI Edge Documentation - *LiteRT FlatBuffers Format & CompiledModel API*.
+- Android Developers - *Support 16 KB Page Sizes* (Google Play requirement for Android 15+).

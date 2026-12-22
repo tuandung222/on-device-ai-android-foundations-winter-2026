@@ -1,5 +1,5 @@
 ---
-title: "Module 01 — Phần cứng Di động, Roofline & Giới hạn Vật lý của Bộ nhớ"
+title: "Module 01: Phần cứng Di động, Roofline & Giới hạn Vật lý của Bộ nhớ"
 subtitle: "SoC không đồng nhất (heterogeneous SoC), băng thông LPDDR, chi phí năng lượng khi di chuyển dữ liệu và giới hạn tản nhiệt thụ động 2.5–5 W"
 ---
 
@@ -22,7 +22,7 @@ Một đội ML thay model `1.5B` FP16 bằng kiến trúc cắt giảm `35%` FL
 
 Nếu bạn quen tối ưu mô hình trên GPU server (với băng thông HBM lớn và công suất hàng trăm Watt), phản xạ mặc định đầu tiên thường là *"cắt giảm FLOPs là tăng tốc độ"*. Trên điện thoại Android, ba ràng buộc vật lý buộc bạn phải suy nghĩ từ **bộ nhớ và năng lượng** trước:
 
-1. **Băng thông bộ nhớ hợp nhất (Unified LPDDR):** CPU, GPU và NPU trên cùng một con chip (SoC) phải dùng chung một vùng RAM LPDDR4X/5/5X (`25.6–68.0 GB/s` lý thuyết). Trong khi đó, bộ nhớ đệm siêu nhanh ngay trên NPU (**SRAM / VTCM**) chỉ có dung lượng vài MB — không chứa nổi trọn bộ trọng số của mô hình 360M–1.5B.
+1. **Băng thông bộ nhớ hợp nhất (Unified LPDDR):** CPU, GPU và NPU trên cùng một con chip (SoC) phải dùng chung một vùng RAM LPDDR4X/5/5X (`25.6–68.0 GB/s` lý thuyết). Trong khi đó, bộ nhớ đệm siêu nhanh ngay trên NPU (**SRAM / VTCM**) chỉ có dung lượng vài MB - không chứa nổi trọn bộ trọng số của mô hình 360M–1.5B.
 2. **Chi phí năng lượng chênh lệch hàng trăm lần (Horowitz, 2014):** Theo số liệu tham chiếu CMOS 45 nm kinh điển của Mark Horowitz (ISSCC 2014), một phép cộng/nhân số nguyên hoặc dấu phẩy động chỉ tiêu tốn **0.03–3.7 pJ**, truy cập SRAM nhỏ tốn **10–20 pJ**, nhưng một lần đọc/ghi 1 từ 64-bit từ **DRAM ngoài chip** tốn tới **1,300–2,600 pJ**. Nói gọn: *di chuyển dữ liệu tiêu tốn năng lượng gấp hàng trăm đến hàng nghìn lần phép tính số học*.
 3. **Giới hạn tản nhiệt thụ động (không quạt, `2.5–5.0 W`):** Điện thoại không có quạt tản nhiệt, nên chỉ duy trì lâu dài được khoảng **~2.5 W** (máy phổ thông), **~3.5 W** (tầm trung) và **~5.0 W** (flagship) trước khi hệ điều hành hạ xung để giữ nhiệt độ vỏ máy an toàn.
 
@@ -62,7 +62,7 @@ flowchart TB
 - **Mobile GPU:** Phù hợp các tác vụ có mức độ song song cao (ảnh, prefill prompt dài). Nhược điểm là độ trễ biên dịch shader lần đầu và tiêu thụ điện cao khi chạy liên tục.
 - **NPU / DSP:** Cho tỷ số hiệu năng trên mỗi Watt (TOPS/W) cao nhất khi trọng số/activation đã được chia khối (**tiling**) vừa khít **SRAM/VTCM** (2–8 MB trên NPU di động) để tránh tràn dữ liệu ra DRAM (**DRAM spill**). Đổi lại, NPU kén toán tử và ưu tiên số nguyên (`INT8`, `W4A8`) với kích thước tensor cố định.
 
-*(Ghi chú thuật ngữ: `DMA` là bộ điều khiển chuyển khối dữ liệu trực tiếp giữa DRAM và NPU không qua CPU; `TLB` là bảng tra nhanh ánh xạ địa chỉ bộ nhớ ảo. `W4A8` nghĩa là trọng số 4-bit, activation 8-bit — ta sẽ học kỹ ở Module 03.)*
+*(Ghi chú thuật ngữ: `DMA` là bộ điều khiển chuyển khối dữ liệu trực tiếp giữa DRAM và NPU không qua CPU; `TLB` là bảng tra nhanh ánh xạ địa chỉ bộ nhớ ảo. `W4A8` nghĩa là trọng số 4-bit, activation 8-bit - ta sẽ học kỹ ở Module 03.)*
 
 ### 2.2 Bảng 3 phân khúc Android tham chiếu trong toàn khóa học
 
@@ -96,7 +96,7 @@ $$
 \text{TPS}_{\max} = \min\!\left(\frac{\text{BW}_{\text{eff}}}{\text{Bytes}_{\text{weights}} + \text{Bytes}_{\text{KV}}},\; \frac{P_{\text{peak}}}{\text{FLOPs}_{\text{decode}}}\right)
 $$
 
-*(Khi tính `FLOPs` cho pha **prefill** với chuỗi dài $S$, bảng `embed_tokens` chỉ là tra cứu `0` FLOP, lớp `lm_head` chỉ thực hiện phép chiếu tuyến tính (ra logits) cho token cuối cùng, và phần self-attention đóng góp thêm $4 L S^2 d$ FLOPs — hàm `estimate_roofline_metrics` của repo đã tính chính xác toàn bộ công thức này, không đếm trùng embedding như cách tính thô $2 N S$.)*
+*(Khi tính `FLOPs` cho pha **prefill** với chuỗi dài $S$, bảng `embed_tokens` chỉ là tra cứu `0` FLOP, lớp `lm_head` chỉ thực hiện phép chiếu tuyến tính (ra logits) cho token cuối cùng, và phần self-attention đóng góp thêm $4 L S^2 d$ FLOPs - hàm `estimate_roofline_metrics` của repo đã tính chính xác toàn bộ công thức này, không đếm trùng embedding như cách tính thô $2 N S$.)*
 
 ### 2.4 Tại sao tốc độ bền vững (sustained) thấp hơn tốc độ đỉnh (burst)?
 
@@ -106,18 +106,18 @@ $$
 P_{\text{dynamic}} = \alpha \cdot C \cdot V^2 \cdot f
 $$
 
-Vì điện áp hoạt động $V$ phải tăng gần tuyến tính theo tần số $f$ để mạch ổn định, công suất tiêu thụ thực tế tăng gần theo **lập phương của xung nhịp ($P \propto f^3$)**. Do đó, điện thoại chỉ có thể chạy ở xung đỉnh (**burst**) trong khoảng `20–45` giây đầu nhờ nhiệt dung của khung máy. Ngay khi cảm biến chạm ngưỡng an toàn nhiệt độ vỏ máy (~`40–43 °C`), hệ điều hành Android lập tức hạ tần số và điện áp (*DVFS — Dynamic Voltage and Frequency Scaling*) để kéo công suất về ngưỡng tản nhiệt thụ động **sustained (`2.5–5.0 W`)**. Hiểu phương trình $P \propto V^2 f$ giúp bạn thấy vì sao chạy nhẹ hơn một chút (`2–4` threads thay vì ép `8` threads) thường cho tốc độ **trung bình 5 phút cao hơn** so với cố chạy hết công suất rồi bị hạ xung đột ngột!
+Vì điện áp hoạt động $V$ phải tăng gần tuyến tính theo tần số $f$ để mạch ổn định, công suất tiêu thụ thực tế tăng gần theo **lập phương của xung nhịp ($P \propto f^3$)**. Do đó, điện thoại chỉ có thể chạy ở xung đỉnh (**burst**) trong khoảng `20–45` giây đầu nhờ nhiệt dung của khung máy. Ngay khi cảm biến chạm ngưỡng an toàn nhiệt độ vỏ máy (~`40–43 °C`), hệ điều hành Android lập tức hạ tần số và điện áp (*DVFS - Dynamic Voltage and Frequency Scaling*) để kéo công suất về ngưỡng tản nhiệt thụ động **sustained (`2.5–5.0 W`)**. Hiểu phương trình $P \propto V^2 f$ giúp bạn thấy vì sao chạy nhẹ hơn một chút (`2–4` threads thay vì ép `8` threads) thường cho tốc độ **trung bình 5 phút cao hơn** so với cố chạy hết công suất rồi bị hạ xung đột ngột!
 
 ::: {.callout-warning}
 ## Ba bẫy tính toán Roofline phổ biến nhất trên Android
 1. **Dùng nhầm `peak_bw_gbps` thay vì `effective_bw`:** Trong thực tế, overhead TLB, page fault và `DRAM refresh` khiến băng thông decode chỉ đạt `~65–72%` thông số quảng cáo.
 2. **Đếm sai hệ đơn vị `MiB` vs `MB`:** Chia trực tiếp `MiB` cho `GB/s` mà quên nhân `1.048576` sẽ làm phóng đại ngưỡng trần tốc độ (`tok/s`) thêm `~4.9%`.
-3. **Gộp cả tham số bảng `embedding` khi tính FLOPs prefill:** `embed_tokens` là phép tra cứu `0` FLOP, còn `lm_head` chỉ thực hiện phép chiếu tuyến tính cho token cuối cùng khi prefill — đếm gộp sẽ làm phồng FLOPs tới `+30.2%` ở `Gemma-3-1B`.
+3. **Gộp cả tham số bảng `embedding` khi tính FLOPs prefill:** `embed_tokens` là phép tra cứu `0` FLOP, còn `lm_head` chỉ thực hiện phép chiếu tuyến tính cho token cuối cùng khi prefill - đếm gộp sẽ làm phồng FLOPs tới `+30.2%` ở `Gemma-3-1B`.
 :::
 
 ## 3. Thực hành: Kiểm chứng Roofline cho 6 mô hình SLM
 
-**Điểm cần chú ý trước khi chạy:** So sánh cột `DecAI` (cường độ số học khi sinh từng token) với cột `PreAI` (khi xử lý 512 token prompt cùng lúc), và chú ý tỷ trọng bảng **embedding** (`tied embeddings` — dùng chung một bảng trọng số cho đầu vào `embed_tokens` và đầu ra `lm_head`).
+**Điểm cần chú ý trước khi chạy:** So sánh cột `DecAI` (cường độ số học khi sinh từng token) với cột `PreAI` (khi xử lý 512 token prompt cùng lúc), và chú ý tỷ trọng bảng **embedding** (`tied embeddings` - dùng chung một bảng trọng số cho đầu vào `embed_tokens` và đầu ra `lm_head`).
 
 ```{python}
 from edge_android.roofline import (
@@ -157,7 +157,7 @@ for name, spec in SMOL_MODEL_SPECS.items():
 1. **Mọi mô hình đều `memory-bound` khi decode:** `DecAI` chỉ nằm quanh **`3.23–3.70` FLOPs/byte**, thấp hơn rất xa điểm gãy hiệu dụng của cả máy Low (`90.14`) lẫn Flagship (`653.59`).
 2. **Mọi mô hình đều `compute-bound` khi prefill (`S=512`):** `PreAI` đạt **`1,364–1,685` FLOPs/byte**, vượt xa cả điểm gãy hiệu dụng của Flagship (`653.59`).
 3. **Trọng số `Gemma-3-1B` có `30.2%` nằm ở bảng embedding** (`vocab=262,144`): đổi lấy lợi thế mã hóa tiếng Việt ít token hơn, bạn phải gánh chi phí RAM và phép nhân `lm_head` nặng hơn đáng kể.
-4. **`SmolLM2-1.7B` trên máy Low 4 GB** chỉ đạt trần lý thuyết **`16.5 tok/s`** (`16.48`) — chưa tính overhead phần mềm và hạ xung do nhiệt.
+4. **`SmolLM2-1.7B` trên máy Low 4 GB** chỉ đạt trần lý thuyết **`16.5 tok/s`** (`16.48`) - chưa tính overhead phần mềm và hạ xung do nhiệt.
 
 ### Biểu đồ Roofline (tính thống nhất theo băng thông hiệu dụng `effective_bw`)
 
@@ -266,10 +266,10 @@ plt.show()
 **Nhận xét biểu đồ:** Cùng một con chip Mid, mọi chấm tròn Decode nằm hoàn toàn bên trái đường nét đứt `I = 259.7` (bị giới hạn bởi băng thông RAM); còn toàn bộ tam giác Prefill nằm sát cạnh phải trên đỉnh phẳng (bị giới hạn bởi `8.0 TFLOPS`). Cũng theo tư duy tối ưu này trong thị giác máy tính, kiến trúc **MobileNets** (Howard et al., 2017) sử dụng **depthwise separable convolution** để giảm lưu lượng dữ liệu trung gian, giúp chạy hiệu quả hơn trên CPU/DSP di động.
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 01)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 01)
 1. **Decode ($B=1$) luôn bị giới hạn bởi băng thông LPDDR:** nén trọng số từ FP16 xuống INT4 tăng tốc decode gần tuyến tính.
 2. **Đừng tính nhầm 4-bit = 0.5 byte tròn:** `INT4 g=64` kèm scale FP16 thực tốn `4.25 bpw` (`+6.25%`); nếu bất đối xứng có zero-point 4-bit thì tốn `4.3125 bpw`.
-3. **Năng lượng đọc DRAM đắt gấp hàng trăm lần phép nhân MAC** (Horowitz, 2014) — ít đi lại DRAM vừa nhanh vừa mát máy.
+3. **Năng lượng đọc DRAM đắt gấp hàng trăm lần phép nhân MAC** (Horowitz, 2014) - ít đi lại DRAM vừa nhanh vừa mát máy.
 4. **Dùng đúng hệ đơn vị:** `1 MiB = 1.048576 MB` khi chia cho băng thông `GB/s`.
 :::
 
@@ -284,15 +284,15 @@ plt.show()
 
 1. `INT4 g=32` = `4.5 bpw` → `562.50 MB` (`536.44 MiB`). `INT4 g=128` = `4.125 bpw` → `515.625 MB` (`491.74 MiB`). Chênh lệch: **`46.875 MB`** (**`44.70 MiB`**).
 2. `FP16`: **`30.97 tok/s`** → `INT4 g=64`: **`114.61 tok/s`**, tức **`3.70×`** (vì `KV-cache 6.0 MiB` giữ nguyên FP16, không bị nén theo `weight_bits`: $(942.29 + 6) / (250.30 + 6) = 3.700$).
-3. Bảng embedding (`302M` tham số) ở FP16 tốn `~576 MiB` — lớn hơn cả **toàn bộ phần thân 70% còn lại nén INT4 (`~354 MiB`)**! Vì vậy trên di động, embedding thường được nén riêng xuống `INT8` (`~288 MiB`) hoặc `INT4` cẩn thận để giữ ngân sách RAM.
+3. Bảng embedding (`302M` tham số) ở FP16 tốn `~576 MiB` - lớn hơn cả **toàn bộ phần thân 70% còn lại nén INT4 (`~354 MiB`)**! Vì vậy trên di động, embedding thường được nén riêng xuống `INT8` (`~288 MiB`) hoặc `INT4` cẩn thận để giữ ngân sách RAM.
 </details>
 
-**Bước tiếp theo:** Module 01 chỉ ra nút thắt nằm ở lưu lượng đọc/ghi bộ nhớ. Sang **[Module 02 — Graph Capture, Lowering & Định dạng Nhị phân](02-graph-lowering-formats.qmd)**, ta sẽ loại bỏ các lần đọc/ghi tensor thừa ngay ở tầng đồ thị trước khi nghĩ tới nén bit.
+**Bước tiếp theo:** Module 01 chỉ ra nút thắt nằm ở lưu lượng đọc/ghi bộ nhớ. Sang **[Module 02: Graph Capture, Lowering & Định dạng Nhị phân](02-graph-lowering-formats.qmd)**, ta sẽ loại bỏ các lần đọc/ghi tensor thừa ngay ở tầng đồ thị trước khi nghĩ tới nén bit.
 
 ## 5. Tài liệu tham khảo
 
 - Williams, S., Waterman, A., & Patterson, D. (2009). *Roofline: An Insightful Visual Performance Model for Multicore Architectures*. Communications of the ACM, 52(4), 65–76.
 - Horowitz, M. (2014). *1.1 Computing's Energy Problem (and what we can do about it)*. IEEE ISSCC 2014.
 - Howard, A. G., Zhu, M., Chen, B., Kalenichenko, D., Wang, W., Weyand, T., Andreetto, M., & Adam, H. (2017). *MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications*. arXiv:1704.04861.
-- Ben Allal, L., Lozhkov, A., Bakouch, E., et al. (2025). *SmolLM2: When Smol Goes Big — Data-Centric Training of a Small Language Model*. arXiv:2502.02737.
+- Ben Allal, L., Lozhkov, A., Bakouch, E., et al. (2025). *SmolLM2: When Smol Goes Big - Data-Centric Training of a Small Language Model*. arXiv:2502.02737.
 - Gemma Team, Google DeepMind (2025). *Gemma 3 Technical Report*. arXiv:2503.19786.

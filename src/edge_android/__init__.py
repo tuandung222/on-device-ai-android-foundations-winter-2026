@@ -1,4 +1,4 @@
-"""On-Device AI on Android Foundations — executable Python toolkit."""
+"""On-Device AI on Android Foundations - executable Python toolkit."""
 
 __all__ = [
     "paths",

@@ -1,5 +1,5 @@
 ---
-title: "Module 09 — Quy trình Dev A–Z & Giả lập / Cloud Device (Chi phí thiết bị 0 đồng)"
+title: "Module 09: Quy trình Dev A–Z & Giả lập / Cloud Device (Chi phí thiết bị 0 đồng)"
 subtitle: "Setup macOS/Linux/Windows, chạy thật edge_cli_smoke trên AVD 16 KB, Device Streaming, Qualcomm AI Hub & Test Lab"
 ---
 
@@ -169,7 +169,7 @@ print(summary)
 # first_load_time (us), warm_load_time (us), layer_counts theo từng compute unit.
 ```
 
-*(Đoạn trên là tham khảo — không chạy trong CI vì yêu cầu API token cá nhân. Với **Android Device Streaming**, mở **Device Manager → Device Streaming** trong Android Studio và tạo sẵn 1 project **Spark Plan** tại `console.firebase.google.com`.)*
+*(Đoạn trên là tham khảo - không chạy trong CI vì yêu cầu API token cá nhân. Với **Android Device Streaming**, mở **Device Manager → Device Streaming** trong Android Studio và tạo sẵn 1 project **Spark Plan** tại `console.firebase.google.com`.)*
 
 ## 4. Thực hành: Chọn môi trường dev & Parser kiểm tra ELF 16 KB (hỗ trợ cả định dạng ngắt 2 dòng của GNU `readelf`)
 
@@ -257,7 +257,7 @@ for i, env in enumerate(SIMULATOR_AND_FARM_CATALOG):
         ax.text(
             j + 0.5,
             y_idx + 0.5,
-            "✓ Có" if ok else "—",
+            "✓ Có" if ok else "-",
             ha="center",
             va="center",
             fontsize=8.9,
@@ -300,7 +300,7 @@ plt.show()
 :::
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 09)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 09)
 1. **80% công việc làm miễn phí** trên Host Python + AVD 16 KB; chỉ dùng hạn mức miễn phí (`free quota`) trên cloud (Device Streaming / QAI Hub) cho bước đo thực tế cuối cùng.
 2. **Chỉ đưa (`adb push`) tệp thực thi `edge_cli_smoke` lên máy ảo**, không chạy trực tiếp file thư viện `.so`.
 3. **Dùng `llvm-readelf -lW` hoặc `llvm-objdump -p`** để tránh lỗi ngắt dòng 64-bit của GNU `readelf -l`.
@@ -310,7 +310,7 @@ plt.show()
 ## 5. Bài tập thực hành & Câu hỏi tự kiểm tra
 
 1. **Chẩn đoán ELF (Concept check):** Một thư viện có 2 phân đoạn (segment) `LOAD`: `align 2**14` và `align 2**12`. Nó có vượt qua kiểm duyệt 16 KB của Google Play không?
-2. **Sửa code thực hành (Hands-on tweak):** Trong đoạn code đầu tiên ở Mục 4, đổi `host_os="windows_x86_64"` và `has_physical_phone=True` cho `npu_latency_profile` — kiểm tra `emulator_system_image` và `primary` trả về.
+2. **Sửa code thực hành (Hands-on tweak):** Trong đoạn code đầu tiên ở Mục 4, đổi `host_os="windows_x86_64"` và `has_physical_phone=True` cho `npu_latency_profile` - kiểm tra `emulator_system_image` và `primary` trả về.
 3. **Quy trình làm việc:** Bạn dùng laptop Linux Intel và chỉ có 30 phút miễn phí/tháng trên **Android Device Streaming**. Làm sao tận dụng tối đa 30 phút đó?
 
 <details>
@@ -323,7 +323,7 @@ plt.show()
 
 ## 6. Tài liệu tham khảo
 
-- Android Developers — *Test your app on 16 KB devices (Emulator System Images)*, *`sdkmanager` & `avdmanager` CLI*, & *Hardware acceleration*.
-- Android Developers — *Android Device Streaming powered by Firebase* (ADB over SSL, Spark no-cost tier ~30 min/month/project).
-- Qualcomm AI Hub Documentation — *On-Device Compilation, Profiling & Inference (`qai_hub` Python SDK)*.
-- Firebase Documentation — *Firebase Test Lab Quotas (Spark Plan: 10 virtual + 5 physical runs/day, reset 00:00 PST)*.
+- Android Developers - *Test your app on 16 KB devices (Emulator System Images)*, *`sdkmanager` & `avdmanager` CLI*, & *Hardware acceleration*.
+- Android Developers - *Android Device Streaming powered by Firebase* (ADB over SSL, Spark no-cost tier ~30 min/month/project).
+- Qualcomm AI Hub Documentation - *On-Device Compilation, Profiling & Inference (`qai_hub` Python SDK)*.
+- Firebase Documentation - *Firebase Test Lab Quotas (Spark Plan: 10 virtual + 5 physical runs/day, reset 00:00 PST)*.

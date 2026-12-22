@@ -89,6 +89,7 @@ def test_no_local_file_uri_or_home_path_leaks() -> None:
             continue
         assert "file://" not in text, f"Local file:// URI leak in {path.relative_to(root)}"
         assert "/Users/" not in text, f"Local /Users/ path leak in {path.relative_to(root)}"
+        assert "\u2014" not in text, f"Em-dash found in {path.relative_to(root)}"
 
 
 def test_prose_terminology_and_rendering_hygiene() -> None:

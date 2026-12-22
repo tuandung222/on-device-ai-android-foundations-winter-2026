@@ -1,5 +1,5 @@
 ---
-title: "Slide 01 — Silicon, Roofline & Graph Lowering"
+title: "Slide 01: Silicon, Roofline & Graph Lowering"
 subtitle: "Module 01 & 02 · On-Device AI trên Android"
 format:
   revealjs:
@@ -71,8 +71,8 @@ plt.show()
 ```
 
 ::: {.notes}
-- Decode (chấm đen, AI ~3.2–3.7) nằm hoàn toàn bên trái — bị giới hạn bởi băng thông LPDDR.
-- Prefill (tam giác hồng, AI ~1,364–1,685) nằm sát vùng đỉnh phẳng — bị giới hạn bởi năng lực tính toán.
+- Decode (chấm đen, AI ~3.2–3.7) nằm hoàn toàn bên trái - bị giới hạn bởi băng thông LPDDR.
+- Prefill (tam giác hồng, AI ~1,364–1,685) nằm sát vùng đỉnh phẳng - bị giới hạn bởi năng lực tính toán.
 - Nhắc dùng đúng đơn vị: 1 MiB = 1.048576 MB khi chia cho GB/s.
 :::
 
@@ -138,7 +138,7 @@ flowchart LR
 
 ::: {.notes}
 - Cho thấy ví dụ 1D: Conv(×2) rồi BN(×3+1) gộp thành 1 phép toán ×6+1 không tốn RAM trung gian.
-- Nhắc về `NCHW` (PyTorch) vs `NHWC` (mobile NEON/NPU) — nguyên nhân gây node `Transpose`.
+- Nhắc về `NCHW` (PyTorch) vs `NHWC` (mobile NEON/NPU) - nguyên nhân gây node `Transpose`.
 :::
 
 ## Chi phí NPU ↔ CPU Fallback Ping-Pong
@@ -174,7 +174,7 @@ plt.show()
 ```
 
 ::: {.notes}
-- Nhấn mạnh cột 12 fallback xen kẽ: riêng overhead đã 3.72 ms — chiếm gần 75% một model 5 ms!
+- Nhấn mạnh cột 12 fallback xen kẽ: riêng overhead đã 3.72 ms - chiếm gần 75% một model 5 ms!
 - Nếu bắt buộc fallback CPU, hãy gom cụm liên tiếp thay vì rải đều.
 :::
 

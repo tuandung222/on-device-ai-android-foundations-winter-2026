@@ -1,5 +1,5 @@
 ---
-title: "Slide 05 — Dev Workflow A–Z & Giả lập 0 đồng"
+title: "Slide 05: Dev Workflow A–Z & Giả lập 0 đồng"
 subtitle: "Module 09 · On-Device AI trên Android"
 format:
   revealjs:
@@ -37,7 +37,7 @@ flowchart LR
 ```
 
 ::: {.notes}
-- Nêu rõ mỗi vòng lặp chỉ chạy khi vòng trước đã xanh — tiết kiệm tối đa thời gian debug và quota cloud.
+- Nêu rõ mỗi vòng lặp chỉ chạy khi vòng trước đã xanh - tiết kiệm tối đa thời gian debug và quota cloud.
 :::
 
 ## Phạm vi kiểm thử của 5 nền tảng miễn phí
@@ -64,7 +64,7 @@ for i, env in enumerate(SIMULATOR_AND_FARM_CATALOG):
         box = FancyBboxPatch((j + 0.08, len(env_labels) - 1 - i + 0.14), 0.84, 0.72,
                              boxstyle="round,pad=0.02,rounding_size=0.14", facecolor=face, edgecolor=edge, lw=1.1)
         ax.add_patch(box)
-        ax.text(j + 0.5, len(env_labels) - 1 - i + 0.5, "✓ Có" if ok else "—", ha="center", va="center",
+        ax.text(j + 0.5, len(env_labels) - 1 - i + 0.5, "✓ Có" if ok else "-", ha="center", va="center",
                 fontsize=9.0, fontweight="bold" if ok else "normal", color=txt_col)
 ax.set_xlim(0, len(cap_labels))
 ax.set_ylim(0, len(env_labels))
@@ -124,7 +124,7 @@ adb logcat -d | "$ANDROID_NDK_HOME/ndk-stack" -sym build-android
 - Chỉ mở **Device Streaming (~30 phút/tháng)** khi đã có APK release `arm64-v8a` hoàn chỉnh để tải (`adb pull`) **Perfetto trace & `dumpsys meminfo`** về máy phân tích offline.
 
 ::: {.notes}
-- Nhắc lại thiết bị Device Streaming tự xóa sạch dữ liệu (wipe / khôi phục cài đặt gốc) sau khi ngắt kết nối — luôn `adb pull` trace trước khi tắt!
+- Nhắc lại thiết bị Device Streaming tự xóa sạch dữ liệu (wipe / khôi phục cài đặt gốc) sau khi ngắt kết nối - luôn `adb pull` trace trước khi tắt!
 :::
 
 ## Tổng kết khóa học

@@ -152,7 +152,7 @@ def recommend_dev_environment(
             "emulator_system_image": emu_img,
             "needs_real_device": True,
             "warning": (
-                "Device Streaming resets the remote phone after disconnect — "
+                "Device Streaming resets the remote phone after disconnect - "
                 "save Perfetto traces and logs locally before ending the session."
             ),
         }

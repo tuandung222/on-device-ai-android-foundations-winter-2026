@@ -1,6 +1,6 @@
 ---
 title: "Báo cáo Release Gate tự động"
-subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — 2026-12-22"
+subtitle: "Capstone End-to-End Bundle & Android Readiness Audit - 2026-12-22"
 ---
 
 ::: {.callout-note}

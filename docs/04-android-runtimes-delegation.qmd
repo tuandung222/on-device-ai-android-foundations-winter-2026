@@ -1,5 +1,5 @@
 ---
-title: "Module 04 — Hệ sinh thái Runtime & Delegation trên Android (2026)"
+title: "Module 04: Hệ sinh thái Runtime & Delegation trên Android (2026)"
 subtitle: "Cảnh báo NNAPI deprecated, so sánh 5 runtime, code tích hợp Kotlin/C++, kích thước APK & bẫy cấu hình đa luồng (threading)"
 ---
 
@@ -21,8 +21,8 @@ Nếu bạn quen Python/PyTorch, hãy dùng bảng ánh xạ 4 dòng dưới đ�
 
 | Thế giới Android / Mobile ML | Vai trò & tương đương trong Python / Server |
 | --- | --- |
-| **Runtime** (`LiteRT`, `ExecuTorch`, `ORT`) | `PyTorch / ONNX Runtime` — bộ điều phối đồ thị (tổng thầu đọc file model, quản lý bộ nhớ & lịch chạy) |
-| **Delegate / Execution Provider (EP)** | `CUDA / cuDNN / MKL` — nhân tính toán phần cứng (`XNNPACK`/`MLAS` cho CPU, `Vulkan`/`OpenCL` cho GPU, `QNN` cho NPU) |
+| **Runtime** (`LiteRT`, `ExecuTorch`, `ORT`) | `PyTorch / ONNX Runtime` - bộ điều phối đồ thị (tổng thầu đọc file model, quản lý bộ nhớ & lịch chạy) |
+| **Delegate / Execution Provider (EP)** | `CUDA / cuDNN / MKL` - nhân tính toán phần cứng (`XNNPACK`/`MLAS` cho CPU, `Vulkan`/`OpenCL` cho GPU, `QNN` cho NPU) |
 | **`.aar` package** | Gói `.whl` chứa cả API Kotlin lẫn thư viện C++ biên dịch sẵn (`.so`) |
 | **`Maven Central` / `Google Maven`** | `PyPI` (lưu ý `litertlm-android` nằm ở **`google()`**, còn `executorch` / `onnxruntime` ở `mavenCentral()`) |
 
@@ -99,13 +99,13 @@ val session = env.createSession(modelFile.absolutePath, opts)
 ```
 :::
 
-*(Ghi chú: tên lớp API có thể thay đổi nhẹ theo bản minor; luôn đối chiếu tài liệu chính thức phiên bản bạn khóa (`pin`) trong Gradle. Với `onnxruntime-android`, hãy dùng **`>= 1.22` (khuyến nghị `1.32.0`)** để đạt chuẩn 16 KB page size — xem Module 06.)*
+*(Ghi chú: tên lớp API có thể thay đổi nhẹ theo bản minor; luôn đối chiếu tài liệu chính thức phiên bản bạn khóa (`pin`) trong Gradle. Với `onnxruntime-android`, hãy dùng **`>= 1.22` (khuyến nghị `1.32.0`)** để đạt chuẩn 16 KB page size - xem Module 06.)*
 
 ### 2.2 Selective Build, Operator Stripping & Memory Arena
 
 - **Giảm kích thước APK (Operator Stripping):** Một bản build ORT hoặc ExecuTorch đầy đủ mang theo hàng trăm toán tử bạn không bao giờ dùng (`FFT`, `GRU`, `ScatterND`...). Với ORT bạn có thể biên dịch bản tối giản theo danh sách toán tử (`--include_ops_by_config`); với ExecuTorch dùng **selective build** chỉ giữ đúng danh sách kernel trong file `.pte`.
 - **Thread Oversubscription & `PerformanceHintManager`:** Trên SoC **big.LITTLE** (`1 Prime + 3 Big + 4 Little`), đặt `intra_op_num_threads = 8` buộc cả 4 nhân nhanh phải dừng chờ 1 nhân Little chậm ở mỗi barrier đồng bộ (**straggler effect**). Quy tắc thực tế: đặt số thread bằng số nhân **Prime + Big (`2–4`)** và cân nhắc **ADPF (`PerformanceHintManager`)** để báo OS giữ xung ổn định hơn.
-- **CPU Memory Arena (`enable_cpu_mem_arena`):** Arena giúp giảm chi phí gọi `malloc/free` liên tục nhờ giữ sẵn một khối nhớ tái sử dụng nội bộ. **Nhược điểm:** sau 1 request có `seq_len` đột biến, arena giữ nguyên mức peak đó mà không trả RAM về cho OS — dễ gây áp lực trên máy `4 GB RAM`.
+- **CPU Memory Arena (`enable_cpu_mem_arena`):** Arena giúp giảm chi phí gọi `malloc/free` liên tục nhờ giữ sẵn một khối nhớ tái sử dụng nội bộ. **Nhược điểm:** sau 1 request có `seq_len` đột biến, arena giữ nguyên mức peak đó mà không trả RAM về cho OS - dễ gây áp lực trên máy `4 GB RAM`.
 
 ## 3. Thực hành: Gợi ý chọn Runtime & Đo khả năng mở rộng luồng (`median` + `p95`)
 
@@ -223,10 +223,10 @@ fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 
-**Kết quả rút ra:** Với mô hình nhỏ này, `1` thread đạt độ trễ thấp nhất — nâng lên `8` threads làm cả `median` lẫn `p95` chậm rõ rệt do chi phí đồng bộ barrier giữa các luồng (`futex` / spin-wait) vượt thời gian tính chập thực tế. Giữa `Arena ON` và `Arena OFF` trên batch nhỏ này, chênh lệch tốc độ không đáng kể nhưng trên máy thật `4 GB RAM` chạy SLM với ngữ cảnh dài thì `Arena ON` có thể giữ peak bộ nhớ cao đáng kể.
+**Kết quả rút ra:** Với mô hình nhỏ này, `1` thread đạt độ trễ thấp nhất - nâng lên `8` threads làm cả `median` lẫn `p95` chậm rõ rệt do chi phí đồng bộ barrier giữa các luồng (`futex` / spin-wait) vượt thời gian tính chập thực tế. Giữa `Arena ON` và `Arena OFF` trên batch nhỏ này, chênh lệch tốc độ không đáng kể nhưng trên máy thật `4 GB RAM` chạy SLM với ngữ cảnh dài thì `Arena ON` có thể giữ peak bộ nhớ cao đáng kể.
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Module 04)
+## Quy tắc nhớ nhanh (Cheat Sheet: Module 04)
 1. **Không dùng `NnApiDelegate`** trên Android 15+ (đã deprecated); **MediaPipe LLM** đã ở chế độ maintenance-only.
 2. **Đặt `intra_op_num_threads = 2–4`** (khớp số nhân Prime+Big), bật `allow_spinning=False` để tiết kiệm pin.
 3. **Lược bỏ (strip) toán tử thừa** khi dung lượng APK/AAB là ràng buộc cứng.
@@ -247,12 +247,12 @@ plt.show()
 3. (1) Thay `NnApiDelegate` bằng **LiteRT `CompiledModel`** (CPU XNNPACK + GPU) hoặc **ExecuTorch 1.0** (`XnnpackPartitioner` / `QnnPartitioner`). (2) Chạy parity test trên tập eval thật + kiểm tra **16 KB page size**. (3) Triển khai theo từng giai đoạn (staged rollout) trên Device Streaming / máy tầm trung trước khi bật NPU vendor delegate.
 </details>
 
-**Bước tiếp theo:** Đã chọn xong runtime, giờ ta đi sâu vào **cấu trúc bộ nhớ và vòng lặp sinh token của Small Language Model** ở **[Module 05 — Hệ thống SLM: Prefill, Decode & KV-Cache](05-slm-prefill-decode-kvcache.qmd)**.
+**Bước tiếp theo:** Đã chọn xong runtime, giờ ta đi sâu vào **cấu trúc bộ nhớ và vòng lặp sinh token của Small Language Model** ở **[Module 05: Hệ thống SLM: Prefill, Decode & KV-Cache](05-slm-prefill-decode-kvcache.qmd)**.
 
 ## 5. Tài liệu tham khảo
 
-- Android Developers — *Android NNAPI Deprecation (Android 15 / API 35)* & *Android Dynamic Performance Framework (`PerformanceHintManager`)*.
-- Google AI Edge — *LiteRT (`CompiledModel` API)* & *LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android`, LLGuidance, ModelSync)*.
-- PyTorch — *ExecuTorch 1.0 General Availability, XNNPACK + Arm KleidiAI & Qualcomm QNN Backends*.
-- Microsoft — *ONNX Runtime & ONNX Runtime GenAI Documentation* (`onnxruntime-android`).
+- Android Developers - *Android NNAPI Deprecation (Android 15 / API 35)* & *Android Dynamic Performance Framework (`PerformanceHintManager`)*.
+- Google AI Edge - *LiteRT (`CompiledModel` API)* & *LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android`, LLGuidance, ModelSync)*.
+- PyTorch - *ExecuTorch 1.0 General Availability, XNNPACK + Arm KleidiAI & Qualcomm QNN Backends*.
+- Microsoft - *ONNX Runtime & ONNX Runtime GenAI Documentation* (`onnxruntime-android`).
 - `llama.cpp` / GGUF & Arm KleidiAI official documentation.

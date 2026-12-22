@@ -198,7 +198,7 @@ def _render_report_qmd(
     )
     return f"""---
 title: "Báo cáo Release Gate tự động"
-subtitle: "Capstone End-to-End Bundle & Android Readiness Audit — {run_date}"
+subtitle: "Capstone End-to-End Bundle & Android Readiness Audit - {run_date}"
 ---
 
 ::: {{.callout-note}}

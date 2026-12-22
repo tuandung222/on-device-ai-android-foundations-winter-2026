@@ -1,5 +1,5 @@
 ---
-title: "Slide 04 — Benchmarking, Release Gate & Capstone"
+title: "Slide 04: Benchmarking, Release Gate & Capstone"
 subtitle: "Module 07 & 08 · On-Device AI trên Android"
 format:
   revealjs:
@@ -64,7 +64,7 @@ plt.show()
 - Có sẵn **`android/edge_trace.pbtxt`** trong repo (`sched_switch`, `cpu_frequency`, `atrace`).
 - Đánh dấu pha bằng `Trace.beginSection("slm_prefill")` / `ATrace_beginSection`.
 - Mở trace tại **`ui.perfetto.dev`**.
-- **Cấm gửi raw prompt/PII** — chỉ gửi `soc_model`, `ram_tier`, `thermal_status`, `tpot_p95_ms`, `peak_pss_mib`.
+- **Cấm gửi raw prompt/PII** - chỉ gửi `soc_model`, `ram_tier`, `thermal_status`, `tpot_p95_ms`, `peak_pss_mib`.
 
 ::: {.notes}
 - Kiểm tra `adb shell dumpsys meminfo` trước & sau load/unload để phát hiện rò rỉ native RSS.

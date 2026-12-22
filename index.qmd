@@ -1,5 +1,5 @@
 ---
-title: "On-Device AI trên Android — Small Models & SLMs"
+title: "On-Device AI trên Android - Small Models & SLMs"
 subtitle: "Giáo trình tiếng Việt cô đọng, kèm code thực thi kiểm chứng: từ Roofline, Quantization, Runtime 2026 đến chuẩn NDK 16 KB page size & giả lập 0 đồng"
 ---
 
@@ -7,7 +7,7 @@ subtitle: "Giáo trình tiếng Việt cô đọng, kèm code thực thi kiểm 
 ## Dành cho Kỹ sư Python / PyTorch chưa từng làm Android
 Triển khai một mô hình nhỏ (vision/audio) hay Small Language Model (SLM, `135M–1.7B`) lên Android production **không** chỉ là chuyển file trọng số rồi gọi API. Đây thực chất là một bài toán hệ thống chịu chi phối bởi **băng thông LPDDR**, **giới hạn công suất nhiệt `2.5–5.0 W` (thermal budget)**, **RAM hệ thống dùng chung (dưới sự giám sát của `lmkd`)**, và **chuẩn Android 15+ (`NNAPI` deprecated, `16 KB` page size)**.
 
-**Tin tốt:** Bạn **không cần mua điện thoại Android** và **không cần GPU NVIDIA** để học hết khóa này — Các module 01–05 chạy hoàn toàn bằng Python (`uv`), còn [Module 09](docs/09-dev-workflow-and-emulators.qmd) hướng dẫn trọn bộ công cụ giả lập và thiết bị thật miễn phí trên cloud!
+**Tin tốt:** Bạn **không cần mua điện thoại Android** và **không cần GPU NVIDIA** để học hết khóa này - Các module 01–05 chạy hoàn toàn bằng Python (`uv`), còn [Module 09](docs/09-dev-workflow-and-emulators.qmd) hướng dẫn trọn bộ công cụ giả lập và thiết bị thật miễn phí trên cloud!
 :::
 
 ## Lộ trình 3 giai đoạn từ Silicon đến Google Play
@@ -41,17 +41,17 @@ flowchart TB
 
 ## 4 câu hỏi cốt lõi bạn sẽ tự tay trả lời được bằng code
 
-1. **Vì sao mô hình `1.7B` nén 4-bit vẫn chậm và ngốn RAM trên máy `4 GB`?** Tự chạy mô hình Roofline ([Module 01](docs/01-mobile-silicon-roofline.qmd)) và so sánh **`SmolLM2-1.7B`** (`768 MiB` KV-cache ở ngữ cảnh `4K`) với **`Gemma-3-1B`** (`27 MiB` KV-cache ở ngữ cảnh `4K` — nhỏ hơn **`28.4×`**) ở [Module 05](docs/05-slm-prefill-decode-kvcache.qmd).
+1. **Vì sao mô hình `1.7B` nén 4-bit vẫn chậm và ngốn RAM trên máy `4 GB`?** Tự chạy mô hình Roofline ([Module 01](docs/01-mobile-silicon-roofline.qmd)) và so sánh **`SmolLM2-1.7B`** (`768 MiB` KV-cache ở ngữ cảnh `4K`) với **`Gemma-3-1B`** (`27 MiB` KV-cache ở ngữ cảnh `4K` - nhỏ hơn **`28.4×`**) ở [Module 05](docs/05-slm-prefill-decode-kvcache.qmd).
 2. **Làm sao nén xuống `INT8`/`INT4` mà không làm hỏng đầu ra?** Tự cài đặt bộ cộng dồn `INT32`, kiểm chứng các hạng tử chéo bất đối xứng (`asymmetric cross-terms`), thuật toán `SmoothQuant` (`+10.28 dB` SQNR tại `alpha=0.5`), và chạy `ORT Static INT8 QDQ` đạt **`98.44%` Top-1** trên 64 mẫu đánh giá ([Module 03](docs/03-quantization-engineering.qmd)).
 3. **Làm sao tránh các bẫy Android 15+ khiến app bị crash hoặc từ chối trên Google Play?** Có sẵn thư mục [`android/`](https://github.com/tuandung222/on-device-ai-android-foundations-winter-2026/tree/main/android) vượt qua **`12/12` tiêu chí kiểm tra**: `onnxruntime-android:1.32.0` (16 KB), `com.android.ai-pack`, `proguard-rules.pro` cho R8, `TRIM_MEMORY_BACKGROUND`, và chương trình CLI **`edge_cli_smoke`** (biên dịch từ `edge_cli_smoke.cpp`) ([Module 06](docs/06-android-ndk-memory-thermal-packaging.qmd)).
 4. **Không có điện thoại Android thì dev và đo NPU thật bằng cách nào?** Theo đúng 4 tầng miễn phí ở [Module 09](docs/09-dev-workflow-and-emulators.qmd): Host CI → **AVD 16 KB** → **Android Device Streaming (`~30 phút`/tháng)** → **Qualcomm AI Hub (`qai_hub`)** → **Firebase Test Lab Spark (`10` lượt máy ảo + `5` lượt máy thật/ngày)**.
 
 ## Tài nguyên trong repo
 
-- **10 module bài giảng** (`docs/00`–`09`, bắt đầu từ **[Module 00 — Nền tảng Phần cứng & Đồ thị](docs/00-hardware-and-graph-foundations.qmd)** dành cho người chỉ có nền tảng Deep Learning & toán cơ bản) — mỗi bài trình bày mạch lạc từ nguyên lý toán học đến ví dụ tính tay, code thực thi được kiểm chứng qua CI, biểu đồ 2 panel sắc nét, **Cheat Sheet**, và bài tập tự kiểm tra kèm đáp án ẩn/mở.
+- **10 module bài giảng** (`docs/00`–`09`, bắt đầu từ **[Module 00: Nền tảng Phần cứng & Đồ thị](docs/00-hardware-and-graph-foundations.qmd)** dành cho người chỉ có nền tảng Deep Learning & toán cơ bản) - mỗi bài trình bày mạch lạc từ nguyên lý toán học đến ví dụ tính tay, code thực thi được kiểm chứng qua CI, biểu đồ 2 panel sắc nét, **Cheat Sheet**, và bài tập tự kiểm tra kèm đáp án ẩn/mở.
 - **5 bộ slide Reveal.js** ([Slides](slides/index.qmd)) có biểu đồ/sơ đồ 2 cột và ghi chú giảng viên (speaker notes).
 - **Từ điển phân nhóm** ([Glossary](glossary.qmd)) gồm **`51` thuật ngữ** phần cứng, SLM, Android OS & NDK.
-- **Báo cáo Release Gate tự động** ([Latest Release Gate](reports/latest-release-gate.qmd)) — áp dụng cơ chế fail-closed (không đạt tiêu chí kiểm duyệt là chặn phát hành), tự động tạo lại (regenerate) mỗi lần push lên `main`.
+- **Báo cáo Release Gate tự động** ([Latest Release Gate](reports/latest-release-gate.qmd)) - áp dụng cơ chế fail-closed (không đạt tiêu chí kiểm duyệt là chặn phát hành), tự động tạo lại (regenerate) mỗi lần push lên `main`.
 
 ## Chuỗi khóa học đồng bộ (`winter-2026`)
 

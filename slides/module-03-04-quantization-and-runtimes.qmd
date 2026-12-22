@@ -1,5 +1,5 @@
 ---
-title: "Slide 02 — Quantization & Android Runtimes (2026)"
+title: "Slide 02: Quantization & Android Runtimes (2026)"
 subtitle: "Module 03 & 04 · On-Device AI trên Android"
 format:
   revealjs:
@@ -84,12 +84,12 @@ plt.show()
 
 ## Cảnh báo ngừng hỗ trợ (Deprecated) bắt buộc tránh trên Android 15+
 
-- **Android NNAPI:** Chính thức **deprecated từ Android 15 (`API 35`)** — không dùng `NnApiDelegate`.
+- **Android NNAPI:** Chính thức **deprecated từ Android 15 (`API 35`)** - không dùng `NnApiDelegate`.
 - **MediaPipe LLM (`tasks-genai`):** Chỉ ở chế độ **maintenance-only**.
 - **Lộ trình 2026:** **LiteRT / LiteRT-LM** (`google()`) & **ExecuTorch 1.0** (`mavenCentral()`).
 
 ::: {.notes}
-- Rất nhiều blog năm 2023–2024 vẫn khuyên dùng NnApiDelegate — nhắc học viên cảnh giác khi copy code cũ.
+- Rất nhiều blog năm 2023–2024 vẫn khuyên dùng NnApiDelegate - nhắc học viên cảnh giác khi copy code cũ.
 - Giải thích thêm ẩn dụ: Runtime = tổng thầu, Delegate/EP = đội thợ phần cứng (CPU/GPU/NPU).
 :::
 
