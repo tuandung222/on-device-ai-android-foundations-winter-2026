@@ -49,7 +49,7 @@ Một con chip **không thể** đặt 6 GB RAM ngay sát bộ tính toán MAC v
 %%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'lineColor': '#64748B', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
-    subgraph CPU["CPU (Đa năng · Control-heavy)"]
+    subgraph CPU["CPU (Đa năng)"]
         direction TB
         C1["Bộ điều khiển phức tạp<br/>(Branch prediction · Out-of-order)"]:::core
         C2["Cache lớn + vài làn SIMD<br/>(NEON / i8mm / SME2)"]:::core
@@ -135,8 +135,9 @@ flowchart TB
     end
     subgraph STATIC["Chế độ Static IR + Fusion (Android inference · 1 lượt duy nhất)"]
         direction LR
-        X2["Tensor x"]:::io --> FUSED["FusedConvRelu<br/>(BN đã gộp vào W, b · ReLU chạy ngay trong thanh ghi!)"]:::state --> Y2["Tensor y"]:::io
+        X2["Tensor x"]:::io --> FUSED["FusedConvRelu<br/>(BN gộp vào W, b · ReLU trong thanh ghi)"]:::state --> Y2["Tensor y"]:::io
     end
+    EAGER ~~~ STATIC
 
     classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#064E3B
     classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A

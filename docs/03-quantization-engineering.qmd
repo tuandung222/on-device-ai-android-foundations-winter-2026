@@ -75,7 +75,7 @@ q = \text{clip}\!\left(\text{round}\!\left(\frac{x}{S}\right) + Z,\; q_{\min},\;
 $$
 
 **Một chi tiết tinh tế rất hay bị bỏ qua: Tại sao $Z$ bắt buộc phải là số nguyên?**  
-Hãy thử thay $x = 0$ vào công thức giải lượng tử hóa $\hat{x} = S(q - Z)$: nếu $Z$ là một số nguyên nằm trong $[q_{\min}, q_{\max}]$, thì giá trị số nguyên $q = Z$ sẽ biểu diễn **chính xác tuyệt đối số thực `0.0`** ($\hat{x} = S(Z - Z) = 0$). Điều này sống còn với mạng nơ-ron: mọi lớp `Conv2d` dùng *zero-padding* ở viền ảnh, và mọi lớp `ReLU` đều sinh ra hàng triệu giá trị bằng `0.0`. Nếu `0.0` bị làm tròn lệch đi một chút, sai số đó sẽ cộng dồn dọc theo toàn bộ viền ảnh qua hàng chục lớp tích chập!
+Hãy thử thay $x = 0$ vào công thức giải lượng tử hóa $\hat{x} = S(q - Z)$: nếu $Z$ là một số nguyên nằm trong $[q_{\min}, q_{\max}]$, thì giá trị số nguyên $q = Z$ sẽ biểu diễn **chính xác tuyệt đối số thực `0.0`** ($\hat{x} = S(Z - Z) = 0$). Điều này rất quan trọng với mạng nơ-ron: mọi lớp `Conv2d` dùng *zero-padding* ở viền ảnh, và mọi lớp `ReLU` đều sinh ra hàng triệu giá trị bằng `0.0`. Nếu `0.0` bị làm tròn lệch đi một chút, sai số đó sẽ cộng dồn dọc theo toàn bộ viền ảnh qua hàng chục lớp tích chập!
 
 - **Lượng tử hóa đối xứng (Symmetric, $Z = 0$):** Đặt $x_{\max} = -x_{\min} = \max|x|$ và chọn dải `[-127, 127]` (bỏ giá trị `-128` để dải đối xứng hoàn toàn). Cách này là chuẩn mặc định cho **trọng số**, vì trọng số mạng nơ-ron thường phân phối hình chuông đối xứng quanh 0 và $Z = 0$ giúp phần cứng tiết kiệm rất nhiều phép tính (xem Mục 2.3).
 - **Lượng tử hóa bất đối xứng (Asymmetric, $Z \ne 0$):** Rất hữu ích cho **activation sau `ReLU` hoặc `SiLU`** (vốn lệch hẳn sang miền dương $[0, x_{\max}]$). Nếu dùng `INT8` đối xứng cho một tensor chỉ có số dương, ta sẽ bỏ phí toàn bộ nửa âm (mất `1 bit` = mất `6 dB` SQNR!); còn dùng `UINT8` `[0, 255]` với $Z = 0$ tận dụng trọn vẹn cả 256 mức.
@@ -88,7 +88,7 @@ Thay vì ép toàn bộ ma trận trọng số $W \in \mathbb{R}^{\text{out} \ti
 | --- | --- | --- | --- |
 | **Per-tensor** | `1` scale cho cả tensor | Chi phí lưu `scale` bằng 0; mọi NPU hỗ trợ | Activation (vì tính/calibrate nhanh) |
 | **Per-channel** | `out` scales (1 scale cho mỗi hàng / filter) | Rất nhẹ (`< 0.1%` dung lượng), cô lập hoàn toàn các filter có biên độ lớn | **Trọng số `Conv` / `Linear` ở `INT8`** |
-| **Group-wise** | `out × (in / g)` scales (`g ∈ {32, 64, 128}`) | Tốn thêm `16 / g` bit cho mỗi trọng số (`g=64` → `4.25 bpw`) nhưng cứu chất lượng 4-bit vượt bậc | **Trọng số SLM `INT4`** (`W4A16`, `W4A8`) |
+| **Group-wise** | `out × (in / g)` scales (`g ∈ {32, 64, 128}`) | Tốn thêm `16 / g` bit cho mỗi trọng số (`g=64` → `4.25 bpw`) nhưng giảm rõ rệt sai số ở 4-bit | **Trọng số SLM `INT4`** (`W4A16`, `W4A8`) |
 
 ## 3. Bên trong phần cứng: Nhân ma trận `INT8` bằng bộ cộng dồn `INT32`
 
@@ -153,7 +153,7 @@ Bốn phương pháp chủ lực giải quyết bài toán này theo hai hướn
   Y = \big(X \cdot \text{diag}(s)^{-1}\big) \cdot \big(W \cdot \text{diag}(s)\big)^T = \hat{X} \hat{W}^T, \qquad
   s_j = \frac{\max(|X_j|)^\alpha}{\max(|W_j|)^{1 - \alpha}}
   $$
-  Ở đây $\alpha \in [0, 1]$ điều khiển tỷ lệ "gánh" độ khó: $\alpha = 0$ giữ nguyên trọng số (toàn bộ outlier vẫn nằm ở $X$); $\alpha = 1$ làm phẳng hoàn toàn $X$ nhưng lại đẩy toàn bộ gai outlier sang làm méo $W$; còn **$\alpha = 0.5$** chia đều gánh nặng cho cả hai vế. Điểm thiên tài ở tầng hệ thống là ma trận $\text{diag}(s)^{-1}$ **được nhân gộp thẳng vào hệ số $\gamma$ của lớp `LayerNorm`/`RMSNorm` đứng ngay trước nó** lúc offline, nên khi chạy trên Android **không phát sinh thêm dù chỉ 1 phép tính**!
+  Ở đây $\alpha \in [0, 1]$ điều khiển tỷ lệ "gánh" độ khó: $\alpha = 0$ giữ nguyên trọng số (toàn bộ outlier vẫn nằm ở $X$); $\alpha = 1$ làm phẳng hoàn toàn $X$ nhưng lại đẩy toàn bộ gai outlier sang làm méo $W$; còn **$\alpha = 0.5$** chia đều gánh nặng cho cả hai vế. Về mặt triển khai hệ thống, ma trận $\text{diag}(s)^{-1}$ **được nhân gộp thẳng vào hệ số $\gamma$ của lớp `LayerNorm`/`RMSNorm` đứng ngay trước nó** lúc offline, nên khi chạy trên Android **không phát sinh thêm bất kỳ phép tính nào**.
 
 - **AWQ (Lin et al., MLSys 2024) — Bảo vệ ~`1%` trọng số quan trọng cho `W4A16`:**  
   AWQ phát hiện rằng không phải mọi trọng số đều quan trọng như nhau: chỉ khoảng `1%` cột trọng số ứng với những kênh activation có biên độ trung bình lớn quyết định phần lớn độ chính xác của mô hình. Thay vì giữ `1%` trọng số đó ở FP16 (gây phân mảnh bộ nhớ và rất khó tối ưu kernel trên điện thoại), AWQ áp dụng phép nhân phóng đại tương đương (tương tự SmoothQuant nhưng tối ưu theo lưới nhỏ) cho đúng các kênh quan trọng đó trước khi lượng tử hóa toàn bộ về 4-bit đồng nhất.

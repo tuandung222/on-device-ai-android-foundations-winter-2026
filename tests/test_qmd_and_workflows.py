@@ -155,6 +155,14 @@ def test_prose_terminology_and_rendering_hygiene() -> None:
         "tái sinh mỗi lần",
         "tính di động",
         "Ngân sách toàn app 4 GB",
+        "Điểm thiên tài",
+        "vượt bậc",
+        "sống còn",
+        "Đọc biểu đồ trong 3 giây",
+        "Ẩn dụ nhanh để nhớ suốt khóa học",
+        "Bức tranh toàn cảnh",
+        "chìa khóa vàng",
+        "cách mạng hóa",
     ]
     for path in doc_files:
         text = path.read_text(encoding="utf-8")

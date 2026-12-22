@@ -240,7 +240,7 @@ fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 
-**Đọc biểu đồ trong 3 giây:** Khi 12 layer xen kẽ bị đẩy về CPU, chỉ riêng chi phí đồng bộ & chép bộ nhớ (`3.72 ms`) đã chiếm **gần 75%** của một model có độ trễ mục tiêu `5.0 ms`!
+**Nhận xét biểu đồ:** Khi 12 layer xen kẽ bị đẩy về CPU, chỉ riêng chi phí đồng bộ & chép bộ nhớ (`3.72 ms`) đã chiếm **gần 75%** của một model có độ trễ mục tiêu `5.0 ms`!
 
 ::: {.callout-tip}
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 02)

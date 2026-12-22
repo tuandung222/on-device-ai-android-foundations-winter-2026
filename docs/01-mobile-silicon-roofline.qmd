@@ -27,7 +27,7 @@ Nếu bạn quen tối ưu mô hình trên GPU server (như H100 với băng th�
 3. **Giới hạn tản nhiệt thụ động (không quạt, `2.5–5.0 W`):** Điện thoại không có quạt tản nhiệt, nên chỉ duy trì lâu dài được khoảng **~2.5 W** (máy phổ thông), **~3.5 W** (tầm trung) và **~5.0 W** (flagship) trước khi hệ điều hành hạ xung để giữ nhiệt độ vỏ máy an toàn.
 
 ::: {.callout-tip}
-## Ẩn dụ nhanh để nhớ suốt khóa học
+## Mô hình trực quan để nhớ nhanh
 Hãy hình dung **LPDDR là kho hồ sơ ở cuối hành lang**, **SRAM/VTCM là mặt bàn làm việc nhỏ trước mặt**, và **CPU/GPU/NPU là người xử lý**. Với phép tính **decode** (mỗi bước chỉ xử lý 1 token), bạn phải chạy đi chạy lại cuối hành lang bê trọn tủ trọng số về bàn chỉ để nhân với 1 vector rồi gần như không tái sử dụng được ở bước kế tiếp. Đó là lý do tốc độ bị quyết định bởi *tốc độ vận chuyển (băng thông)* chứ không phải *tốc độ tính nhẩm (FLOPs)*.
 :::
 
@@ -263,7 +263,7 @@ fig.tight_layout(w_pad=2.2)
 plt.show()
 ```
 
-**Đọc biểu đồ trong 3 giây:** Cùng một con chip Mid, mọi chấm tròn Decode nằm hoàn toàn bên trái đường nét đứt `I = 259.7` (bị giới hạn bởi băng thông RAM); còn toàn bộ tam giác Prefill nằm sát cạnh phải trên đỉnh phẳng (bị giới hạn bởi `8.0 TFLOPS`). Cũng theo tư duy tối ưu này trong thị giác máy tính, kiến trúc **MobileNets** (Howard et al., 2017) sử dụng **depthwise separable convolution** để giảm lưu lượng dữ liệu trung gian, giúp chạy hiệu quả hơn trên CPU/DSP di động.
+**Nhận xét biểu đồ:** Cùng một con chip Mid, mọi chấm tròn Decode nằm hoàn toàn bên trái đường nét đứt `I = 259.7` (bị giới hạn bởi băng thông RAM); còn toàn bộ tam giác Prefill nằm sát cạnh phải trên đỉnh phẳng (bị giới hạn bởi `8.0 TFLOPS`). Cũng theo tư duy tối ưu này trong thị giác máy tính, kiến trúc **MobileNets** (Howard et al., 2017) sử dụng **depthwise separable convolution** để giảm lưu lượng dữ liệu trung gian, giúp chạy hiệu quả hơn trên CPU/DSP di động.
 
 ::: {.callout-tip}
 ## Quy tắc nhớ nhanh (Cheat Sheet — Module 01)
