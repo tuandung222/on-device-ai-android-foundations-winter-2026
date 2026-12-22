@@ -72,7 +72,7 @@ def test_no_local_file_uri_or_home_path_leaks() -> None:
     """Prevent local macOS file:// URIs or /Users/ paths anywhere in tracked repo files."""
     root = get_project_root()
     targets = (
-        [root / "index.qmd", root / "syllabus.qmd", root / "glossary.qmd", root / "README.md"]
+        [root / "index.qmd", root / "syllabus.qmd", root / "glossary.qmd", root / "README.X.md"]
         + sorted((root / "docs").glob("*.qmd"))
         + sorted((root / "slides").glob("*.qmd"))
         + sorted((root / "reports").glob("*.qmd"))
@@ -99,7 +99,7 @@ def test_prose_terminology_and_rendering_hygiene() -> None:
             root / "index.qmd",
             root / "syllabus.qmd",
             root / "glossary.qmd",
-            root / "README.md",
+            root / "README.X.md",
             root / "android" / "README.md",
         ]
         + sorted((root / "docs").glob("*.qmd"))

@@ -7,7 +7,7 @@ name = "on-device-ai-android-foundations-winter-2026"
 version = "0.1.0"
 authors = [{ name = "tuandung222" }]
 description = "Bài giảng tiếng Việt về nền tảng triển khai smol model & SLM lên Android (local-first, Quarto + GitHub Actions)"
-readme = "README.md"
+readme = "README.X.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "numpy>=1.26.0",
